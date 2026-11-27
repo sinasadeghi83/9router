@@ -2,6 +2,10 @@
 
 Repo-level working rules. Area-specific guides: `CLAUDE.md` (repo overview), `open-sse/AGENTS.md` (routing/translation engine), `tests/translator/AGENTS.md`.
 
+## Package manager
+
+Agents must use only `pnpm` and `pnpx` for package management and package execution. Using `npm` or `npx` is prohibited in all cases.
+
 ## Release discipline — bump the version on every push
 
 Every push to `master-sina` MUST ship a version bump in the same push:
