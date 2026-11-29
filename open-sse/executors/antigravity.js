@@ -11,7 +11,8 @@ import { DEFAULT_THINKING_AG_SIGNATURE } from "../config/defaultThinkingSignatur
 import { getGeminiThoughtSignatureSync } from "../services/thoughtSignatureStore.js";
 import { GEMINI_LONG_DECODE_MAX_OUTPUT, supportsGeminiLongDecode, wantsGeminiLongDecode, withGeminiLongDecode } from "../utils/geminiLongDecode.js";
 import { antigravityDirectFetch } from "../providers/antigravityClient.js";
-import { acpProject, stringifyPythonJson } from "../providers/antigravityAcp.js";
+import { stringifyPythonJson } from "../providers/antigravityAcp.js";
+import { normalizeCloudCodeProjectId } from "../services/usage/shared.js";
 
 // Sanitize function name: Gemini requires [a-zA-Z_][a-zA-Z0-9_.:\-]{0,63}
 function sanitizeFunctionName(name) {
@@ -242,7 +243,7 @@ export class AntigravityExecutor extends BaseExecutor {
   }
 
   transformRequest(model, body, stream, credentials) {
-    const projectId = credentials?.projectId || this.generateProjectId();
+    const projectId = normalizeCloudCodeProjectId(credentials?.projectId) || this.generateProjectId();
 
     // OpenAI clients may include stream_options even for non-streaming calls.
     // Google generateContent rejects that combination before processing the request.
@@ -289,9 +290,9 @@ export class AntigravityExecutor extends BaseExecutor {
         // No tools, no systemInstruction, no safetySettings for image gen
       };
 
-      // ACP envelope: exactly project/model/request, project as an object.
+      // Generation endpoints require a scalar project ID.
       return {
-        project: acpProject(projectId),
+        project: projectId,
         model: cleanModel,
         request,
       };
@@ -417,11 +418,10 @@ export class AntigravityExecutor extends BaseExecutor {
 
     this._lastSessionId = transformedRequest.sessionId; // cached for buildHeaders (base.execute order)
 
-    // The ACP agent sends exactly project/model/request: no userAgent marker, no
-    // requestId, no requestType. Project is forwarded as the object the backend
-    // returned from loadCodeAssist.
+    // Generation endpoints take a scalar project ID even when loadCodeAssist
+    // returns project metadata as an object.
     return {
-      project: acpProject(projectId),
+      project: projectId,
       model: body.model || model,
       request: transformedRequest,
     };
@@ -435,7 +435,7 @@ export class AntigravityExecutor extends BaseExecutor {
   async refreshCredentials(credentials, log, proxyOptions = null) {
     if (!credentials.refreshToken) return null;
     const result = await requestAntigravityTokenRefresh(credentials.refreshToken, proxyOptions);
-    if (result.error) return result.error === "invalid_grant" ? result : null;
+    if (result.error) return result.error === "refresh_unavailable" ? null : result;
     log?.info?.("TOKEN", "Antigravity refreshed");
     return { ...result, projectId: credentials.projectId };
   }

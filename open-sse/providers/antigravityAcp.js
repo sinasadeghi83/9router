@@ -113,8 +113,7 @@ export function acpOnboardUserBody(tierId) {
   return '{"tierId": "' + tier + '", "metadata": {"ideType": "ANTIGRAVITY"}}';
 }
 
-// The ACP agent forwards the raw cloudaicompanionProject value; the backend
-// returns an object with an id, and the agent serialises it verbatim.
+// Model discovery uses a project object. Generation uses the scalar project ID.
 export function acpProject(projectId) {
   if (projectId === null || projectId === undefined) return null;
   if (typeof projectId === "object") {
@@ -203,13 +202,12 @@ export const ANTIGRAVITY_ACP_EXCHANGE_FORM_ORDER = ["grant_type", "client_id", "
 
 export function acpRefreshForm(opts) {
   const o = opts || {};
-  const scopes = Array.isArray(o.scopes) && o.scopes.length ? o.scopes : ANTIGRAVITY_ACP_SCOPES;
   const params = new URLSearchParams();
   params.set("grant_type", "refresh_token");
   params.set("client_id", o.clientId || "");
   params.set("client_secret", o.clientSecret || "");
   params.set("refresh_token", o.refreshToken || "");
-  params.set("scope", scopes.join(" "));
+  if (Array.isArray(o.scopes) && o.scopes.length) params.set("scope", o.scopes.join(" "));
   return params.toString();
 }
 

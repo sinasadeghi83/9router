@@ -52,6 +52,9 @@ async function renew(connection, id, rejectedToken, proxyOptions) {
   if (result.error === "invalid_grant") {
     throw new AntigravityOAuthError(401, "Google rejected the Antigravity refresh token. Reconnect the account.");
   }
+  if (result.error === "invalid_scope") {
+    throw new AntigravityOAuthError(401, "Google rejected the Antigravity OAuth scope. Reconnect the account.");
+  }
   if (!result.accessToken) {
     if (usable && expiry !== null && expiry > Date.now() && !rejectedToken) return current;
     throw new AntigravityOAuthError(503, "Antigravity token renewal is temporarily unavailable. Try again.");

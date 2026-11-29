@@ -120,8 +120,12 @@ describe("Antigravity ACP identity", () => {
   it("keeps the OAuth forms in the captured order", () => {
     expect(ANTIGRAVITY_ACP_REFRESH_FORM_ORDER).toEqual(captured.refresh.formOrder);
     const form = new URLSearchParams(acpRefreshForm({ clientId: "c", clientSecret: "s", refreshToken: "r" }));
-    expect([...form.keys()]).toEqual(captured.refresh.formOrder);
-    expect(form.get("scope")).toBe(ANTIGRAVITY_ACP_SCOPES.join(" "));
+    expect(form.has("scope")).toBe(false);
+    const explicit = new URLSearchParams(acpRefreshForm({
+      clientId: "c", clientSecret: "s", refreshToken: "r", scopes: ["existing-scope"],
+    }));
+    expect([...explicit.keys()]).toEqual(captured.refresh.formOrder);
+    expect(explicit.get("scope")).toBe("existing-scope");
   });
 
   it("authorize URL requests exactly the ACP scopes with PKCE", async () => {
@@ -148,12 +152,12 @@ describe("Antigravity ACP identity", () => {
     }, true, { projectId: "project-1", connectionId: "conn-1" });
     // Key insertion order matches the captured body: project, model, request.
     expect(Object.keys(out)).toEqual(captured.streamGenerateContent.topLevelKeys);
-    expect(out.project).toEqual({ id: "project-1" });
+    expect(out.project).toBe("project-1");
     expect(out).not.toHaveProperty("requestId");
     expect(out).not.toHaveProperty("userAgent");
     expect(out).not.toHaveProperty("requestType");
     const serialized = executor.serializeBody(out);
-    expect(serialized.startsWith('{"project": {"id": "project-1"}, "model": ')).toBe(true);
+    expect(serialized.startsWith('{"project": "project-1", "model": ')).toBe(true);
   });
 
   it("declares the direct transport as proxy capable", () => {

@@ -98,4 +98,13 @@ describe("Antigravity on-demand OAuth", () => {
     expect(mocks.update).not.toHaveBeenCalled();
     expect(request).toHaveBeenCalledTimes(1);
   });
+  it("reports a rejected scope as a reconnect error", async () => {
+    vi.setSystemTime(NOW + 1000);
+    mocks.refresh.mockResolvedValue({ error: "invalid_scope" });
+    const request = vi.fn();
+    await expect(withAntigravityOAuth(stored, request))
+      .rejects.toMatchObject({ status: 401, message: expect.stringContaining("Reconnect") });
+    expect(request).not.toHaveBeenCalled();
+  });
+
 });

@@ -2,6 +2,8 @@
 import { describe, it, expect } from "vitest";
 import { AntigravityExecutor } from "../../open-sse/executors/antigravity.js";
 import antigravity from "../../open-sse/providers/registry/antigravity.js";
+import { translateRequest } from "../../open-sse/translator/index.js";
+import { FORMATS } from "../../open-sse/translator/formats.js";
 
 const MAX = 10000;
 function res(status, headers = {}, body = null) {
@@ -98,10 +100,37 @@ describe("antigravity computeRetryDelay hook (D3)", () => {
     }, true, { projectId: "project-1", connectionId: "conn-1" });
 
     expect(Object.keys(out).sort()).toEqual(["model", "project", "request"]);
-    expect(out.project).toEqual({ id: "project-1" });
+    expect(out.project).toBe("project-1");
     expect(out).not.toHaveProperty("requestId");
     expect(out).not.toHaveProperty("userAgent");
     expect(out).not.toHaveProperty("requestType");
     expect(out.request.generationConfig.maxOutputTokens).toBe(65535);
   });
+  it.each([
+    ["gemini-4-hydrogen-low", true, "streamGenerateContent"],
+    ["gemini-4-hydrogen-low", false, "generateContent"],
+    ["gemini-3.1-flash-image", false, "generateContent"],
+  ])("serializes the project ID for %s (stream=%s)", (model, stream, method) => {
+    const out = ag.transformRequest(model, {
+      request: { contents: [{ role: "user", parts: [{ text: "hi" }] }] },
+    }, stream, { projectId: { id: " project-1 " } });
+
+    expect(ag.buildUrl(model, stream)).toContain(`:${method}`);
+    expect(JSON.parse(ag.serializeBody(out)).project).toBe("project-1");
+  });
+
+  it("keeps project scalar after translating a streaming Responses request", () => {
+    const model = "gemini-4-hydrogen-low";
+    const credentials = { projectId: "project-1" };
+    const translated = translateRequest(FORMATS.OPENAI_RESPONSES, FORMATS.ANTIGRAVITY, model, {
+      model,
+      input: "Hello",
+      stream: true,
+    }, true, credentials, "antigravity");
+    const request = JSON.parse(ag.serializeBody(ag.transformRequest(model, translated, true, credentials)));
+
+    expect(request.project).toBe("project-1");
+    expect(request.request.contents[0].parts).toContainEqual({ text: "Hello" });
+  });
+
 });
