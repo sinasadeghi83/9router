@@ -7,6 +7,7 @@ const proxyAwareFetch = vi.fn(async (url) => ({
     ? { cloudaicompanionProject: "project-1", currentTier: { name: "Pro" }, paidTier: { id: "g1-pro-tier", name: "Google AI Pro" } }
     : {
         models: {
+        "gemini-3.6-flash-unknown-quota": { quotaInfo: { resetTime: "2026-12-01T00:00:00Z" } },
           "gemini-3.6-flash-high": {
             displayName: "Gemini 3.6 Flash (High)",
             quotaInfo: { remainingFraction: 0.8, resetTime: "2026-07-25T12:00:00Z" },
@@ -63,16 +64,18 @@ describe("Antigravity quota tracker: Gemini 3.6 Flash usage bars", () => {
     });
   });
 
-  it("still filters out internal and non-important models", async () => {
+  it("filters internal models and includes other catalog models with known quota", async () => {
     const { getAntigravityUsage } = await import("../../open-sse/services/usage/google.js");
 
     const usage = await getAntigravityUsage("access-token", {});
 
     expect(usage.quotas).not.toHaveProperty("internal-model");
+    expect(usage.quotas).not.toHaveProperty("gemini-3.6-flash-unknown-quota");
     expect(Object.keys(usage.quotas)).toEqual([
       "gemini-3.6-flash-high",
       "gemini-3.6-flash-medium",
       "gemini-3.6-flash-low",
+      "gemini-3.5-flash-low",
     ]);
   });
 });

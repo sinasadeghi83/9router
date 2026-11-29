@@ -4,7 +4,8 @@
  */
 
 import { U, parseResetTime, fetchWithTimeout } from "./shared.js";
-import { ANTIGRAVITY_IDE_USER_AGENT, ANTIGRAVITY_IDE_VERSION } from "../../providers/shared.js";
+import { ANTIGRAVITY_IDE_USER_AGENT } from "../../providers/shared.js";
+import { antigravityDirectFetch } from "../../providers/antigravityClient.js";
 
 // — Weekly quota summary config ——————————————————————————————
 const WEEKLY_CONFIG = {
@@ -138,10 +139,10 @@ export async function fetchAntigravityWeeklyQuota(accessToken, projectId, proxyO
         headers: {
           "Authorization": `Bearer ${accessToken}`,
           "User-Agent": WEEKLY_CONFIG.userAgent,
-          "Content-Type": "application/json",
-          "X-Client-Name": "antigravity",
-          "X-Client-Version": ANTIGRAVITY_IDE_VERSION,
         },
+        directFetch: antigravityDirectFetch,
+        // The desktop client sends X-Client-Name/X-Client-Version on no call at
+        // all: identity rides on the User-Agent only.
         body: JSON.stringify({
           ...(projectId ? { project: projectId } : {}),
         }),

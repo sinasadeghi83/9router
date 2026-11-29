@@ -67,23 +67,25 @@ describe("antigravity computeRetryDelay hook (D3)", () => {
     expect(out.request.tools[0].functionDeclarations.map(fn => fn.name)).toEqual(["read_file"]);
   });
 
-  it("registry uses the daily IDE cloudcode host and user agent", () => {
+  it("registry uses the daily ACP cloudcode host and user agent", () => {
     expect(antigravity.transport.baseUrls).toEqual(["https://daily-cloudcode-pa.googleapis.com"]);
-    expect(antigravity.transport.headers["User-Agent"]).toBe("antigravity/hub/2.33.0 darwin/arm64");
+    expect(antigravity.transport.headers["User-Agent"]).toMatch(/^antigravity\/acp\/1\.5\.2 \(aidev_client; os_type=[a-z0-9]+; arch=[a-z0-9]+; host_path=zed\/1\.30\.2; proxy_client=antigravity\/sdk\)$/);
   });
 
-  it("buildHeaders matches official IDE stream headers", () => {
+  it("buildHeaders matches the ACP header set", () => {
     ag._lastSessionId = "sess-123";
     const h = ag.buildHeaders({ accessToken: "tok" }, true);
-    expect(h["User-Agent"]).toBe("antigravity/hub/2.33.0 darwin/arm64");
+    expect(h["User-Agent"]).toMatch(/^antigravity\/acp\/1\.5\.2 \(aidev_client; os_type=[a-z0-9]+; arch=[a-z0-9]+; host_path=zed\/1\.30\.2; proxy_client=antigravity\/sdk\)$/);
     expect(h["Content-Type"]).toBe("application/json");
     expect(h["Authorization"]).toBe("Bearer tok");
     expect(h).not.toHaveProperty("X-Machine-Session-Id");
     expect(h).not.toHaveProperty("x-request-source");
-    expect(h["Accept"]).toBe("text/event-stream");
+    // The desktop client sends no Accept header, not even for SSE: response
+    // framing comes from the endpoint verb and ?alt=sse, not from Accept.
+    expect(h).not.toHaveProperty("Accept");
   });
 
-  it("transforms chat requests with official IDE requestId shape and 64000 token cap", () => {
+  it("transforms chat requests into the ACP envelope with the 65535 cap", () => {
     const out = ag.transformRequest("claude-opus-4-6-thinking", {
       request: {
         contents: [
@@ -95,7 +97,11 @@ describe("antigravity computeRetryDelay hook (D3)", () => {
       },
     }, true, { projectId: "project-1", connectionId: "conn-1" });
 
-    expect(out.requestId).toMatch(/^agent\/[0-9a-f-]{36}\/\d{13}\/[0-9a-f-]{36}\/\d+$/);
-    expect(out.request.generationConfig.maxOutputTokens).toBe(64000);
+    expect(Object.keys(out).sort()).toEqual(["model", "project", "request"]);
+    expect(out.project).toEqual({ id: "project-1" });
+    expect(out).not.toHaveProperty("requestId");
+    expect(out).not.toHaveProperty("userAgent");
+    expect(out).not.toHaveProperty("requestType");
+    expect(out.request.generationConfig.maxOutputTokens).toBe(65535);
   });
 });

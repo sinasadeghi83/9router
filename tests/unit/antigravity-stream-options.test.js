@@ -16,8 +16,10 @@ function requestBody(stream) {
   };
 }
 
+// The ACP envelope is built from scratch (project/model/request only), so the
+// OpenAI transport hint stream_options never reaches the wire in either mode.
 describe("AntigravityExecutor stream_options normalization", () => {
-  it("removes stream_options from a non-streaming request", () => {
+  it("does not leak stream_options on a non-streaming request", () => {
     const executor = new AntigravityExecutor();
     const output = executor.transformRequest(
       "gpt-oss-120b-medium",
@@ -26,11 +28,12 @@ describe("AntigravityExecutor stream_options normalization", () => {
       credentials,
     );
 
-    expect(output.stream).toBe(false);
-    expect(output.stream_options).toBeUndefined();
+    expect(output).not.toHaveProperty("stream");
+    expect(output).not.toHaveProperty("stream_options");
+    expect(output.request.contents).toHaveLength(1);
   });
 
-  it("preserves stream_options for a streaming request", () => {
+  it("does not leak stream_options on a streaming request", () => {
     const executor = new AntigravityExecutor();
     const output = executor.transformRequest(
       "gpt-oss-120b-medium",
@@ -39,7 +42,8 @@ describe("AntigravityExecutor stream_options normalization", () => {
       credentials,
     );
 
-    expect(output.stream).toBe(true);
-    expect(output.stream_options).toEqual({ include_usage: true });
+    expect(output).not.toHaveProperty("stream");
+    expect(output).not.toHaveProperty("stream_options");
+    expect(Object.keys(output).sort()).toEqual(["model", "project", "request"]);
   });
 });

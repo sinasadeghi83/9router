@@ -3,10 +3,6 @@ import { FORMATS } from "../formats.js";
 import { DEFAULT_THINKING_AG_SIGNATURE, DEFAULT_THINKING_GEMINI_CLI_SIGNATURE } from "../../config/defaultThinkingSignature.js";
 import { openaiToClaudeRequestForAntigravity } from "./openai-to-claude.js";
 import { getGeminiThoughtSignatureSync } from "../../services/thoughtSignatureStore.js";
-function generateUUID() {
-  return crypto.randomUUID();
-}
-
 import {
   DEFAULT_SAFETY_SETTINGS,
   convertOpenAIContentToParts,
@@ -371,11 +367,12 @@ export function openaiToGeminiCLIRequest(model, body, stream, credentials = null
 function wrapInCloudCodeEnvelope(model, geminiCLI, credentials = null, isAntigravity = false) {
   const projectId = credentials?.projectId || generateProjectId();
 
+  // The Antigravity ACP envelope carries no userAgent/requestId markers; only
+  // the Gemini CLI envelope needs them.
   const envelope = {
     project: projectId,
     model: model,
-    userAgent: isAntigravity ? "antigravity" : "gemini-cli",
-    requestId: isAntigravity ? `agent-${generateUUID()}` : generateRequestId(),
+    ...(isAntigravity ? {} : { userAgent: "gemini-cli", requestId: generateRequestId() }),
     request: {
       sessionId: toNumericSessionId(credentials?._clientSessionId) || (isAntigravity ? deriveSessionId(credentials?.email || credentials?.connectionId) : generateSessionId()),
       contents: geminiCLI.contents,
@@ -386,9 +383,8 @@ function wrapInCloudCodeEnvelope(model, geminiCLI, credentials = null, isAntigra
   };
 
   // Antigravity specific fields.
-  // NOTE: the official Antigravity client omits `requestType` entirely on the
-  // agent (chat) path. Sending `requestType: "agent"` triggers a detail-free
-  // 429 RESOURCE_EXHAUSTED even with quota available.
+  // NOTE: the ACP client sends no requestType marker on the agent (chat) path;
+  // adding one triggers a detail-free 429 RESOURCE_EXHAUSTED even with quota.
   if (!isAntigravity) {
     // Keep safetySettings for Gemini CLI
     envelope.request.safetySettings = geminiCLI.safetySettings;
@@ -410,10 +406,8 @@ function wrapInCloudCodeEnvelopeForClaude(model, claudeRequest, credentials = nu
   const envelope = {
     project: projectId,
     model: model,
-    userAgent: "antigravity",
-    requestId: `agent-${generateUUID()}`,
-    // NOTE: official Antigravity client omits `requestType` on the agent (chat)
-    // path — see the note in wrapInCloudCodeEnvelope() above.
+    // NOTE: the ACP client omits requestType (and has no userAgent/requestId)
+    // in the Cloud Code envelope.
     request: {
       sessionId: toNumericSessionId(credentials?._clientSessionId) || deriveSessionId(credentials?.email || credentials?.connectionId),
       contents: [],

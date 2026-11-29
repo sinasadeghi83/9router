@@ -4,6 +4,7 @@
 import { platform, arch } from "os";
 import { ANTIGRAVITY_OAUTH_CLIENT, GOOGLE_OAUTH_CLIENT } from "open-sse/providers/shared.js";
 import { PROVIDER_OAUTH, PROVIDERS as REGISTRY_PROVIDERS } from "open-sse/providers/index.js";
+import { ANTIGRAVITY_ACP_LOAD_CODE_ASSIST_BODY } from "open-sse/providers/antigravityAcp.js";
 
 /**
  * Get the platform enum value based on the current OS.
@@ -43,15 +44,17 @@ export const IFLOW_CONFIG = { ...PROVIDER_OAUTH["iflow"] };
 
 // Antigravity OAuth Configuration (Standard OAuth2 with Google)
 // clientId/clientSecret from ANTIGRAVITY_OAUTH_CLIENT (shared.js) — not stored in registry
-// loadCodeAssistClientMetadata is dynamic (runtime platform detection)
+// Scopes come from the registry (the Zed ACP agent's three consumer scopes);
+// Cloud Code calls send the enum-name metadata body from the ACP identity module.
 export const ANTIGRAVITY_CONFIG = {
   ...ANTIGRAVITY_OAUTH_CLIENT,
   ...PROVIDER_OAUTH["antigravity"],
-  loadCodeAssistClientMetadata: JSON.stringify({ ideType: 9, platform: getOAuthPlatformEnum(), pluginType: 2 }),
+  loadCodeAssistClientMetadata: ANTIGRAVITY_ACP_LOAD_CODE_ASSIST_BODY,
 };
 
 /**
- * Get client metadata using numeric enum values for API calls.
+ * Get client metadata using numeric enum values for the Gemini (Code Assist) calls.
+ * Antigravity does not use this: it sends the ACP enum-name metadata body.
  * @returns {{ ideType: number, platform: number, pluginType: number }}
  */
 export function getOAuthClientMetadata() {

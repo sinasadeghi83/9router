@@ -29,7 +29,7 @@
     ],
     "format": "antigravity",
     "headers": {
-      "User-Agent": "antigravity/hub/2.33.0 darwin/arm64"
+      "User-Agent": "antigravity/acp/1.5.2 (aidev_client; os_type={host-configured-os}; arch={host-arch}; host_path=zed/1.30.2; proxy_client=antigravity/sdk)"
     },
     "retry": {
       "429": {

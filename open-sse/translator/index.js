@@ -5,12 +5,13 @@ import { cloakClaudeTools, decloakStreamChunk } from "../utils/claudeCloaking.js
 import { restoreToolNames } from "../utils/opencodeFingerprint.js";
 import { filterToOpenAIFormat } from "./formats/openai.js";
 import { normalizeThinkingConfig } from "../services/provider.js";
-import { applyThinking, captureThinking } from "./concerns/thinkingUnified.js";
+import { applyThinking, captureResponsesThinking, captureThinking } from "./concerns/thinkingUnified.js";
 import { captureSessionId } from "../utils/sessionManager.js";
 import { ensureStreamToolCallIds } from "../utils/streamHelpers.js";
 import { AntigravityExecutor } from "../executors/antigravity.js";
 import { PROVIDERS } from "../providers/index.js";
-import { validateResponsesToClaudeThinking } from "./request/responses-to-claude.js";
+import { reconcileResponsesToClaudeThinking } from "./request/responses-to-claude.js";
+import { getClaudeResponsesCapabilities } from "../providers/capabilities.js";
 import { ROLE, GEMINI_ROLE } from "./schema/roles.js";
 
 // Registry for translators. Lazy-init guards against circular-import order:
@@ -71,6 +72,7 @@ export function translateRequest(sourceFormat, targetFormat, model, body, stream
   ensureInitialized();
   let result = body;
   const directResponses = sourceFormat === FORMATS.OPENAI_RESPONSES && targetFormat === FORMATS.CLAUDE;
+  const responsesCapabilities = directResponses ? getClaudeResponsesCapabilities(provider, model, credentials) : null;
   // Role the client actually ended on, before any translator drops an emptied turn.
   const clientLastRole = detectClientLastRole(directResponses ? { input: body.input } : body);
 
@@ -86,9 +88,9 @@ export function translateRequest(sourceFormat, targetFormat, model, body, stream
 
   // Capture thinking intent from the original (pre-translation) body, before any
   // format conversion strips/renames the fields. Applied after translation.
-  const summary = result.reasoning?.summary;
-  const thinkingIntent = captureThinking(result) ?? (directResponses && summary && summary !== "none"
-    ? { mode: "auto", display: "summarized" } : undefined);
+  const thinkingIntent = directResponses
+    ? captureResponsesThinking(result, responsesCapabilities.thinkingDisplay)
+    : captureThinking(result);
 
   // Capture session id from the original body (envelope still intact, e.g. antigravity request.sessionId)
   const clientSessionId = captureSessionId(result, credentials, connectionId, targetFormat);
@@ -98,6 +100,7 @@ export function translateRequest(sourceFormat, targetFormat, model, body, stream
   const translationOptions = {
     provider,
     stripList,
+    responsesCapabilities,
     preserveCacheControl: targetFormat === FORMATS.OPENAI && !!PROVIDERS[provider]?.quirks?.preserveCacheControl,
   };
 
@@ -152,8 +155,10 @@ export function translateRequest(sourceFormat, targetFormat, model, body, stream
   // Final step: prepare request for Claude format endpoints
   if (targetFormat === FORMATS.CLAUDE) {
     const apiKey = credentials?.accessToken || credentials?.apiKey || null;
-    if (directResponses) validateResponsesToClaudeThinking(result, body, model, provider);
-    result = prepareClaudeRequest(result, provider, apiKey, connectionId, credentials?.rawHeaders, clientSessionId, { explicitResponsesHistory: directResponses });
+    if (directResponses) reconcileResponsesToClaudeThinking(result, body, model, provider, responsesCapabilities);
+    result = prepareClaudeRequest(result, provider, apiKey, connectionId, credentials?.rawHeaders, clientSessionId, {
+      explicitResponsesHistory: directResponses, responsesCapabilities,
+    });
     if (Array.isArray(result?.messages)) result.messages = ensureTrailingUserTurn(result.messages, clientLastRole);
   }
 
@@ -169,15 +174,6 @@ export function translateRequest(sourceFormat, targetFormat, model, body, stream
       }
     }
   }
-
-  // Antigravity cloaking disabled
-  // if (provider === FORMATS.ANTIGRAVITY && body.userAgent !== FORMATS.ANTIGRAVITY) {
-  //   const { cloakedBody, toolNameMap } = AntigravityExecutor.cloakTools(result);
-  //   result = cloakedBody;
-  //   if (toolNameMap?.size > 0) {
-  //     result._toolNameMap = toolNameMap;
-  //   }
-  // }
 
   return result;
 }

@@ -4,6 +4,8 @@ import { proxyAwareFetch } from "../../utils/proxyFetch.js";
 import { dedupRefresh } from "./dedup.js";
 import { buildExternalIdpRefreshParams } from "../../../src/lib/oauth/kiroExternalIdp.js";
 import { buildKiroIdentityHeaders } from "../../shared/kiroIdentity.js";
+import { acpRefreshForm, ANTIGRAVITY_ACP_SCOPES } from "../../providers/antigravityAcp.js";
+import { antigravityOAuthRequest } from "../../providers/antigravityClient.js";
 
 let _xaiServiceSingleton = null;
 export async function refreshXaiToken(refreshToken, log) {
@@ -198,6 +200,33 @@ export async function refreshClineToken(refreshToken, log) {
 // Claude OAuth: JSON body, client_id only. Delegate to refreshAccessToken("claude", ...).
 export async function refreshClaudeOAuthToken(refreshToken, log) {
   return refreshAccessToken("claude", refreshToken, {}, log);
+}
+
+export async function requestAntigravityTokenRefresh(refreshToken, proxyOptions = null) {
+  const { clientId, clientSecret } = PROVIDERS.antigravity;
+  try {
+    // google-auth on the ACP agent refreshes with the requests wire shape and
+    // sends the grant's scopes in the form body.
+    const form = acpRefreshForm({
+      clientId,
+      clientSecret,
+      refreshToken,
+      scopes: ANTIGRAVITY_ACP_SCOPES,
+    });
+    const { response, json } = await antigravityOAuthRequest(OAUTH_ENDPOINTS.google.token, form, {
+      proxyOptions,
+      timeoutMs: 10000,
+    });
+    const tokens = json;
+    if (response.status === 400 && tokens?.error === "invalid_grant") return { error: "invalid_grant" };
+    const expiresIn = Number(tokens?.expires_in);
+    if (!response.ok || !tokens?.access_token || !Number.isFinite(expiresIn) || expiresIn <= 0) {
+      return { error: "refresh_unavailable" };
+    }
+    return { accessToken: tokens.access_token, refreshToken: tokens.refresh_token || refreshToken, expiresIn };
+  } catch {
+    return { error: "refresh_unavailable" };
+  }
 }
 
 export async function refreshGoogleToken(refreshToken, clientId, clientSecret, log) {

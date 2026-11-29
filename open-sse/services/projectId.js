@@ -8,6 +8,8 @@
  */
 
 import { CLOUD_CODE_API, LOAD_CODE_ASSIST_HEADERS, ANTIGRAVITY_LOAD_CODE_ASSIST_HEADERS, LOAD_CODE_ASSIST_METADATA } from "../config/appConstants.js";
+import { antigravityMetadataRequest } from "../providers/antigravityClient.js";
+import { ANTIGRAVITY_ACP_LOAD_CODE_ASSIST_BODY, acpOnboardUserBody } from "../providers/antigravityAcp.js";
 
 // ─── Cache ────────────────────────────────────────────────────────────────────
 // connectionId -> { projectId: string, fetchedAt: number }
@@ -157,13 +159,23 @@ export function removeConnection(connectionId) {
  */
 async function fetchProjectId(accessToken, signal, provider) {
     const endpoints = CLOUD_CODE_API[provider] || CLOUD_CODE_API["gemini-cli"];
-    const headers = provider === "antigravity" ? ANTIGRAVITY_LOAD_CODE_ASSIST_HEADERS : LOAD_CODE_ASSIST_HEADERS;
-    const response = await fetch(endpoints.loadCodeAssist, {
-        method: "POST",
-        headers: { ...headers, "Authorization": `Bearer ${accessToken}` },
-        body: JSON.stringify({ metadata: LOAD_CODE_ASSIST_METADATA }),
-        signal
-    });
+    const isAntigravity = provider === "antigravity";
+    const headers = isAntigravity ? ANTIGRAVITY_LOAD_CODE_ASSIST_HEADERS : LOAD_CODE_ASSIST_HEADERS;
+    // The desktop client sends the enum name only ({"metadata":{"ideType":"ANTIGRAVITY"}})
+    // over the canonical six-header HTTP/1.1 profile; both come from the shared
+    // identity module so catalog, quota and chat cannot drift.
+    const response = isAntigravity
+        ? await antigravityMetadataRequest(endpoints.loadCodeAssist, {
+            accessToken,
+            body: ANTIGRAVITY_ACP_LOAD_CODE_ASSIST_BODY,
+            signal
+        })
+        : await fetch(endpoints.loadCodeAssist, {
+            method: "POST",
+            headers: { ...headers, "Authorization": `Bearer ${accessToken}` },
+            body: JSON.stringify({ metadata: LOAD_CODE_ASSIST_METADATA }),
+            signal
+        });
 
     if (!response.ok) {
         const errorText = await response.text().catch(() => "");
@@ -174,8 +186,10 @@ async function fetchProjectId(accessToken, signal, provider) {
     const projectId = extractProjectId(data);
     if (projectId) return projectId;
 
-    // Determine the tier to use for onboarding
-    let tierID = "legacy-tier";
+    // Determine the tier to use for onboarding. The desktop client onboards a
+    // consumer account as free-tier; only the gemini-cli path still defaults to
+    // legacy-tier.
+    let tierID = provider === "antigravity" ? "free-tier" : "legacy-tier";
     if (Array.isArray(data.allowedTiers)) {
         for (const tier of data.allowedTiers) {
             if (tier && typeof tier === "object" && tier.isDefault === true) {
@@ -201,8 +215,9 @@ async function fetchProjectId(accessToken, signal, provider) {
 async function onboardUser(accessToken, tierID, externalSignal, endpoints, provider) {
     console.log(`[ProjectId] Onboarding user with tier: ${tierID}`);
 
+    const isAntigravity = provider === "antigravity";
     const reqBody = { tierId: tierID, metadata: LOAD_CODE_ASSIST_METADATA };
-    const headers = provider === "antigravity" ? ANTIGRAVITY_LOAD_CODE_ASSIST_HEADERS : LOAD_CODE_ASSIST_HEADERS;
+    const headers = isAntigravity ? ANTIGRAVITY_LOAD_CODE_ASSIST_HEADERS : LOAD_CODE_ASSIST_HEADERS;
     const MAX_ATTEMPTS = Number(process.env.ONBOARD_MAX_ATTEMPTS) || 2;
     const BASE_RETRY_DELAY_MS = Number(process.env.ONBOARD_RETRY_DELAY_MS) || 12_000;
 
@@ -217,12 +232,18 @@ async function onboardUser(accessToken, tierID, externalSignal, endpoints, provi
         externalSignal?.addEventListener("abort", forwardAbort);
 
         try {
-            const response = await fetch(endpoints.onboardUser, {
-                method: "POST",
-                headers: { ...headers, "Authorization": `Bearer ${accessToken}` },
-                body: JSON.stringify(reqBody),
-                signal: localCtrl.signal
-            });
+            const response = isAntigravity
+                ? await antigravityMetadataRequest(endpoints.onboardUser, {
+                    accessToken,
+                    body: acpOnboardUserBody(tierID),
+                    signal: localCtrl.signal
+                })
+                : await fetch(endpoints.onboardUser, {
+                    method: "POST",
+                    headers: { ...headers, "Authorization": `Bearer ${accessToken}` },
+                    body: JSON.stringify(reqBody),
+                    signal: localCtrl.signal
+                });
 
             clearTimeout(timeoutId);
 

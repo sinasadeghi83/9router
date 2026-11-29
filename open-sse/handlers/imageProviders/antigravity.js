@@ -1,5 +1,5 @@
 // Antigravity image adapter - delegates to the executor for correct request
-// envelope (project, model, requestType, sessionId) and auth headers.
+// ACP Cloud Code envelope (project/model/request) and auth headers.
 import { nowSec, sizeToAspectRatio } from "./_base.js";
 import { getExecutor } from "../../executors/index.js";
 

@@ -26,7 +26,7 @@ describe("Antigravity usage headers", () => {
     // loadCodeAssist + fetchAvailableModels + retrieveUserQuotaSummary
     expect(proxyAwareFetch).toHaveBeenCalledTimes(3);
     for (const [, options] of proxyAwareFetch.mock.calls) {
-      expect(options.headers["User-Agent"]).toBe("antigravity/hub/2.33.0 darwin/arm64");
+      expect(options.headers["User-Agent"]).toMatch(/^antigravity\/acp\/1\.5\.2 \(aidev_client; os_type=[a-z0-9]+; arch=[a-z0-9]+; host_path=zed\/1\.30\.2; proxy_client=antigravity\/sdk\)$/);
       expect(options.headers).not.toHaveProperty("x-request-source");
     }
   });

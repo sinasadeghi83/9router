@@ -5,7 +5,8 @@ import { GEMINI_CONFIG, ZED_HOSTED_CONFIG } from "@/lib/oauth/constants/oauth";
 import { refreshGoogleToken, refreshCodexToken, updateProviderCredentials } from "@/sse/services/tokenRefresh";
 import { resolveOllamaLocalHost } from "open-sse/config/providers.js";
 import { getModelsByProviderId } from "open-sse/config/providerModels.js";
-import { ANTIGRAVITY_IDE_BASE_URL, ANTIGRAVITY_IDE_USER_AGENT, ANTIGRAVITY_IDE_VERSION } from "open-sse/providers/shared.js";
+import { getAntigravityCatalog, unionAntigravityModels } from "@/sse/services/antigravityCatalog.js";
+import { antigravityAccountAllows, antigravityModelKey } from "open-sse/services/antigravityModels.js";
 import { resolveKiroModels } from "open-sse/services/kiroModels.js";
 import { resolveKimchiModels } from "open-sse/services/kimchiModels.js";
 import { resolveQoderModels } from "open-sse/services/qoderModels.js";
@@ -37,7 +38,9 @@ const withModelCapabilities = (provider, models) => {
     if (!id) return model;
 
     const caps = getCapabilitiesForModel(provider, id);
-    const levels = getThinkingLevels(provider, id);
+    const levels = provider === "antigravity"
+      ? (model.thinkingLevels ?? (model.isReasoning === false ? null : getThinkingLevels(provider, id)))
+      : getThinkingLevels(provider, id);
 
     return {
       ...model,
@@ -258,30 +261,17 @@ const PROVIDER_MODELS_CONFIG = {
     })
   },
   antigravity: {
-    // Live per-account catalog. fetchAvailableModels returns an object map
-    // { models: { "<id>": { displayName, maxTokens, ... } } }.
-    // Requires the Hub client fingerprint headers, otherwise Google returns 403.
-    url: `${ANTIGRAVITY_IDE_BASE_URL}/v1internal:fetchAvailableModels`,
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "User-Agent": ANTIGRAVITY_IDE_USER_AGENT,
-      "X-Client-Name": "antigravity",
-      "X-Client-Version": ANTIGRAVITY_IDE_VERSION,
+    customResolver: async (connection) => {
+      const catalog = await getAntigravityCatalog(connection);
+      if (catalog) return {
+        models: unionAntigravityModels([{ connection, catalog }]),
+        catalogSource: "live",
+        ...(catalog.stale && { warning: "Showing the last available Antigravity catalog." }),
+      };
+      const models = getModelsByProviderId("antigravity").filter(({ id }) =>
+        antigravityAccountAllows(connection, id, antigravityModelKey(id)));
+      return { models, catalogSource: "static", warning: "Live Antigravity catalog unavailable. Showing the bundled model list." };
     },
-    authHeader: "Authorization",
-    authPrefix: "Bearer ",
-    body: {},
-    parseResponse: (data) => Object.entries(data?.models || {})
-      .filter(([id, info]) => !info?.isInternal && !id.includes("-disabled") && !id.startsWith("tab_"))
-      .map(([id, info]) => ({
-        id,
-        name: info?.displayName || id,
-        contextLength: info?.maxTokens,
-        maxOutputTokens: info?.maxOutputTokens,
-        isVL: !!info?.supportsImages,
-        isReasoning: !!info?.supportsThinking,
-      }))
   },
   github: {
     url: "https://api.githubcopilot.com/models",
@@ -712,7 +702,8 @@ export async function GET(request, { params }) {
         provider: connection.provider,
         connectionId: connection.id,
         models: withModelCapabilities(connection.provider, result.models),
-        ...(result.warning ? { warning: result.warning } : {})
+        ...(result.warning ? { warning: result.warning } : {}),
+        ...(result.catalogSource ? { catalogSource: result.catalogSource } : {}),
       });
     }
 

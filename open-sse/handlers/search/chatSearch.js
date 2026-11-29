@@ -5,6 +5,8 @@
  */
 import { PROVIDER_MEDIA } from "../../providers/index.js";
 import { ANTIGRAVITY_IDE_USER_AGENT } from "../../providers/shared.js";
+import { antigravityDirectFetch } from "../../providers/antigravityClient.js";
+import { acpProject } from "../../providers/antigravityAcp.js";
 
 // Default search model + endpoint derive from registry searchViaChat (single source)
 const searchModel = (id) => PROVIDER_MEDIA[id]?.searchViaChat?.defaultModel;
@@ -38,7 +40,6 @@ function toResult(c, index, provider, retrievedAt) {
 }
 
 // Antigravity search request envelope (mirrors the IDE client)
-const AG_CLIENT_NAME = "antigravity";
 const AG_SEARCH_GENERATION_CONFIG = { temperature: 1.0, maxOutputTokens: 8192 };
 const AG_CONTEXT_BEFORE = 150;
 const AG_CONTEXT_AFTER = 250;
@@ -107,10 +108,10 @@ const CHAT_SEARCH_CONFIG = {
     requireCredentials: (credentials) =>
       credentials?.projectId ? null : "Antigravity account has no projectId — reconnect the account",
     buildBody: (query, model, credentials) => ({
-      project: credentials.projectId,
+      // The ACP agent forwards project as an object and sends no userAgent or
+      // requestType markers in the Cloud Code envelope.
+      project: acpProject(credentials.projectId),
       model,
-      userAgent: AG_CLIENT_NAME,
-      requestType: "search",
       request: {
         contents: [{ role: "user", parts: [{ text: query }] }],
         tools: [{ googleSearch: {} }],
@@ -488,7 +489,9 @@ export async function handleChatSearch({
       method: "POST",
       headers,
       body: JSON.stringify(body),
-      signal: controller.signal
+      signal: controller.signal,
+      // Identity-parity transport: same six-header HTTP/1.1 wire as the client.
+      ...(provider === "antigravity" ? { directFetch: antigravityDirectFetch } : {})
     });
     upstreamLatency = Date.now() - upstreamStart;
     try {
@@ -497,7 +500,7 @@ export async function handleChatSearch({
       if (err?.name === "AbortError") throw err;
       return {
         success: false,
-        status: 502,
+        status: provider === "antigravity" && !resp.ok ? resp.status : 502,
         error: `Invalid upstream response (status ${resp.status})`
       };
     }

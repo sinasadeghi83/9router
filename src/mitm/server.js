@@ -26,6 +26,13 @@ const HOST_REWRITE = {
   "cloudcode-pa.googleapis.com": "daily-cloudcode-pa.googleapis.com",
 };
 
+// The Antigravity language server offers ALPN "http/1.1" only (captured
+// ClientHello), so these hosts must never be forwarded over h2.
+const HTTP1_ONLY_HOSTS = new Set([
+  "cloudcode-pa.googleapis.com",
+  "daily-cloudcode-pa.googleapis.com",
+]);
+
 const handlers = {
   antigravity: require("./handlers/antigravity"),
   copilot: require("./handlers/copilot"),
@@ -103,6 +110,7 @@ function getMappedModel(tool, model) {
     if (!aliases) return null;
     // Normalize via synonym map (e.g., public AG names -> backend model ids)
     const normalizedModel = String(model).replace(/^models\//, "");
+    if (tool === "antigravity" && normalizedModel === "gemini-default") return aliases[normalizedModel] || null;
     const lookup = MODEL_SYNONYMS?.[tool]?.[normalizedModel] || normalizedModel;
     if (aliases[lookup]) return aliases[lookup];
     // Prefix match fallback
@@ -123,15 +131,15 @@ function getMappedModel(tool, model) {
  * so it's both forwarded to client AND passed to the callback for inspection.
  * Also tees full stream into a dump file when ENABLE_FILE_LOG is on.
  */
-async function passthrough(req, res, bodyBuffer, onResponse) {
+async function passthrough(req, res, bodyBuffer, onResponse, preserveUpstream = false) {
   const originalHost = (req.headers.host || TARGET_HOSTS[0]).split(":")[0];
   // Only rewrite host for chat endpoints — daily-cloudcode-pa rejects auth/login requests
   const isChatEndpoint = req.url.includes(":generateContent") || req.url.includes(":streamGenerateContent");
-  const targetHost = isChatEndpoint ? (HOST_REWRITE[originalHost] || originalHost) : originalHost;
+  const targetHost = isChatEndpoint && !preserveUpstream ? (HOST_REWRITE[originalHost] || originalHost) : originalHost;
   const dumper = ENABLE_FILE_LOG ? createResponseDumper(req, "passthrough") : null;
 
   const tool = getToolForHost(req.headers.host);
-  const versionOverride = tool === "antigravity"
+  const versionOverride = tool === "antigravity" && !preserveUpstream
     ? applyAntigravityIdeVersionOverride(bodyBuffer, req.headers, req.url)
     : { bodyBuffer, headers: req.headers };
   const bodyForForwarding = versionOverride.bodyBuffer;
@@ -140,14 +148,21 @@ async function passthrough(req, res, bodyBuffer, onResponse) {
     headersForForwarding["content-length"] = String(bodyForForwarding.length);
   }
 
-  // ALPN negotiate: try HTTP/2 first (like browsers/mitmweb), fallback HTTP/1.1
+  // The real Antigravity language server speaks HTTP/1.1 only (captured ALPN
+  // offer: "http/1.1", never h2). Forwarding its traffic over h2 would add a
+  // protocol the client never uses to Google's edge, so these hosts stay h1.
+  const proto = HTTP1_ONLY_HOSTS.has(targetHost)
+    ? "http/1.1"
+    : await negotiateAlpn(targetHost).catch((e) => {
+        err(`[mitm] ALPN negotiate failed: ${e.message}, fallback to HTTP/1.1`);
+        return "http/1.1";
+      });
   try {
-    const proto = await negotiateAlpn(targetHost);
     if (proto === "h2") {
       return await passthroughHttp2(req, res, bodyForForwarding, headersForForwarding, targetHost, onResponse, dumper);
     }
   } catch (e) {
-    err(`[mitm] ALPN negotiate failed: ${e.message}, fallback to HTTP/1.1`);
+    err(`[mitm] h2 forward failed: ${e.message}, fallback to HTTP/1.1`);
   }
 
   return passthroughHttps(req, res, bodyForForwarding, headersForForwarding, targetHost, onResponse, dumper);
@@ -320,18 +335,19 @@ const server = https.createServer(sslOptions, async (req, res) => {
       return handlers[tool].intercept(req, res, bodyBuffer, null, passthrough);
     }
 
-    const model = extractModel(req.url, bodyBuffer);
+    const model = extractModel(req.url, bodyBuffer, tool);
 
     // Intentional passthrough: some models must never be re-routed (e.g. Antigravity
     // tab-autocomplete) so latency-critical inline completion stays native. Silent — this
     // is by design, not a leak, and fires per keystroke. See MODEL_NO_MAP in config.js.
-    if (model && (MODEL_NO_MAP[tool] || []).some((re) => re.test(model))) {
-      return passthrough(req, res, bodyBuffer);
+    const normalizedModel = model?.replace(/^models\//, "");
+    if (normalizedModel && (MODEL_NO_MAP[tool] || []).some((re) => re.test(normalizedModel))) {
+      return passthrough(req, res, bodyBuffer, undefined, tool === "antigravity");
     }
 
     const mappedModel = getMappedModel(tool, model);
     if (!mappedModel) {
-      return passthrough(req, res, bodyBuffer);
+      return passthrough(req, res, bodyBuffer, undefined, tool === "antigravity" && normalizedModel === "gemini-default");
     }
 
     return handlers[tool].intercept(req, res, bodyBuffer, mappedModel, passthrough);

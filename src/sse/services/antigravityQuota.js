@@ -1,3 +1,4 @@
+import { antigravityModelKey } from "open-sse/services/antigravityModels.js";
 /**
  * Antigravity live quota cache — in-memory, refreshed on demand.
  * Used by auth.js pre-filter to skip accounts with exhausted model quota.
@@ -87,34 +88,10 @@ export function getAntigravityModelQuota(quotas, model) {
     candidates.push(quotas[cleanModel]);
   }
 
-  // 2. Direct tier aliases if base model was passed
-  if (cleanModel === "gemini-4-carbon" && quotas["gemini-4-carbon-high"]) {
-    candidates.push(quotas["gemini-4-carbon-high"]);
-  }
-  if (cleanModel === "gemini-4-argon" && quotas["gemini-4-argon-high"]) {
-    candidates.push(quotas["gemini-4-argon-high"]);
-  }
-  if (cleanModel === "gemini-4-neon" && quotas["gemini-4-neon-high"]) {
-    candidates.push(quotas["gemini-4-neon-high"]);
-  }
-  if (cleanModel === "gemini-4-hydrogen" && quotas["gemini-4-hydrogen-high"]) {
-    candidates.push(quotas["gemini-4-hydrogen-high"]);
-  }
-  if (cleanModel === "claude-sonnet-5-5" && (quotas["claude-sonnet-5-5-medium"] || quotas["claude-sonnet-5-5-high"])) {
-    candidates.push(quotas["claude-sonnet-5-5-medium"] || quotas["claude-sonnet-5-5-high"]);
-  }
-  if (cleanModel === "claude-opus-5-5" && (quotas["claude-opus-5-5-medium"] || quotas["claude-opus-5-5-high"])) {
-    candidates.push(quotas["claude-opus-5-5-medium"] || quotas["claude-opus-5-5-high"]);
-  }
-  if (cleanModel === "gemini-3.8-flash" && quotas["gemini-3.8-flash-medium"]) {
-    candidates.push(quotas["gemini-3.8-flash-medium"]);
-  }
-  if (cleanModel === "gemini-3.7-flash" && quotas["gemini-3.7-flash-medium"]) {
-    candidates.push(quotas["gemini-3.7-flash-medium"]);
-  }
-  if (cleanModel === "gemini-3.6-flash" && quotas["gemini-3.6-flash-medium"]) {
-    candidates.push(quotas["gemini-3.6-flash-medium"]);
-  }
+  const upstream = antigravityModelKey(model);
+  if (upstream !== cleanModel && quotas[upstream]) candidates.push(quotas[upstream]);
+  const legacyTiered = upstream.replace(/^(gemini-3\.[678]-flash)-(?:low|medium|high)$/, "$1-tiered");
+  if (legacyTiered !== upstream && quotas[legacyTiered]) candidates.push(quotas[legacyTiered]);
 
   // 3. Shared family summary buckets (5h session & Weekly)
   if (family === "claude_gpt") {

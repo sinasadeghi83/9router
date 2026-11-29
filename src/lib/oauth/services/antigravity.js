@@ -1,6 +1,11 @@
 import crypto from "crypto";
 import open from "open";
-import { ANTIGRAVITY_CONFIG, getOAuthClientMetadata } from "../constants/oauth.js";
+import { ANTIGRAVITY_CONFIG } from "../constants/oauth.js";
+import {
+  ANTIGRAVITY_ACP_LOAD_CODE_ASSIST_BODY,
+  acpOnboardUserBody,
+} from "open-sse/providers/antigravityAcp.js";
+import { antigravityAcpUserInfo, antigravityMetadataRequest } from "open-sse/providers/antigravityClient.js";
 import { getServerCredentials } from "../config/index.js";
 import { startLocalServer } from "../utils/server.js";
 import { spinner as createSpinner } from "../utils/ui.js";
@@ -62,12 +67,7 @@ export class AntigravityService {
    * Get user info from Google
    */
   async getUserInfo(accessToken) {
-    const response = await fetch(`${this.config.userInfoUrl}?alt=json`, {
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        Accept: "application/json",
-      },
-    });
+    const response = await antigravityAcpUserInfo(accessToken);
 
     if (!response.ok) {
       const error = await response.text();
@@ -78,40 +78,19 @@ export class AntigravityService {
   }
 
   /**
-   * Get common headers for Antigravity API calls
-   */
-  getApiHeaders(accessToken) {
-    return {
-      "Authorization": `Bearer ${accessToken}`,
-      "Content-Type": "application/json",
-      "User-Agent": this.config.loadCodeAssistUserAgent,
-    };
-  }
-
-  /**
-   * Get metadata object for loadCodeAssist / onboardUser API calls.
-   * Uses numeric enum values matching Antigravity binary ClientMetadata.
-   */
-  getMetadata() {
-    return getOAuthClientMetadata();
-  }
-
-  /**
-   * Fetch Project ID and Tier from loadCodeAssist API
+   * Fetch Project ID and Tier from loadCodeAssist API (ACP wire + body)
    */
   async loadCodeAssist(accessToken) {
-    const response = await fetch(this.config.loadCodeAssistEndpoint, {
-      method: "POST",
-      headers: this.getApiHeaders(accessToken),
-      body: JSON.stringify({ metadata: this.getMetadata() }),
+    const response = await antigravityMetadataRequest(this.config.loadCodeAssistEndpoint, {
+      accessToken,
+      body: ANTIGRAVITY_ACP_LOAD_CODE_ASSIST_BODY,
     });
 
     if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(`Failed to load code assist: ${errorText}`);
+      throw new Error(`Failed to load code assist: ${response.text}`);
     }
 
-    const data = await response.json();
+    const data = response.json();
 
     // Extract project ID
     let projectId = data.cloudaicompanionProject;
@@ -119,8 +98,8 @@ export class AntigravityService {
       projectId = projectId.id;
     }
 
-    // Extract tier ID (default to legacy-tier)
-    let tierId = "legacy-tier";
+    // Extract tier ID (the desktop client onboards consumer accounts as free-tier)
+    let tierId = "free-tier";
     if (Array.isArray(data.allowedTiers)) {
       for (const tier of data.allowedTiers) {
         if (tier.isDefault && tier.id) {
@@ -137,18 +116,16 @@ export class AntigravityService {
    * Onboard user to enable Gemini Code Assist for the project
    */
   async onboardUser(accessToken, projectId, tierId) {
-    const response = await fetch(this.config.onboardUserEndpoint, {
-      method: "POST",
-      headers: this.getApiHeaders(accessToken),
-      body: JSON.stringify({ tierId, metadata: this.getMetadata() }),
+    const response = await antigravityMetadataRequest(this.config.onboardUserEndpoint, {
+      accessToken,
+      body: acpOnboardUserBody(tierId),
     });
 
     if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(`Failed to onboard user: ${errorText}`);
+      throw new Error(`Failed to onboard user: ${response.text}`);
     }
 
-    return await response.json();
+    return response.json();
   }
 
   /**

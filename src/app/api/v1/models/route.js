@@ -1,3 +1,5 @@
+import { listAntigravityCatalogs, unionAntigravityModels } from "@/sse/services/antigravityCatalog.js";
+import { antigravityAccountAllows, antigravityModelKey } from "open-sse/services/antigravityModels.js";
 import { PROVIDER_MODELS, PROVIDER_ID_TO_ALIAS, getModelKind } from "@/shared/constants/models";
 import {
   ALIAS_TO_ID,
@@ -605,7 +607,10 @@ export async function buildModelsList(kindFilter, options = {}) {
       if (onlyIdAlias && onlyIdAlias !== outputAlias && onlyIdAlias !== staticAlias && onlyIdAlias !== providerId) continue;
       if (onlyId && !onlyIdAlias) continue;
       const providerModels = PROVIDER_MODELS[staticAlias] || [];
-      const enabledModels = conn?.providerSpecificData?.enabledModels;
+      const antigravityConnections = providerId === "antigravity"
+        ? connections.filter((connection) => connection.provider === providerId)
+        : null;
+      const enabledModels = antigravityConnections ? null : conn?.providerSpecificData?.enabledModels;
       const hasExplicitEnabledModels =
         Array.isArray(enabledModels) && enabledModels.length > 0;
       const isCompatibleProvider =
@@ -636,11 +641,18 @@ export async function buildModelsList(kindFilter, options = {}) {
       // Config-driven live catalog override (e.g. Kiro returns dynamic
       // -thinking/-agentic variants per account). On failure, fall back to
       // whatever rawModelIds already holds.
-      const liveResolver = LIVE_MODEL_RESOLVERS[providerId];
+      const liveResolver = antigravityConnections
+        ? async () => {
+          const catalogs = skipDynamicFetch ? [] : await listAntigravityCatalogs(antigravityConnections);
+          const models = unionAntigravityModels(catalogs) ?? providerModels.filter(({ id }) =>
+            antigravityConnections.some((connection) => antigravityAccountAllows(connection, id, antigravityModelKey(id))));
+          return { models };
+        }
+        : LIVE_MODEL_RESOLVERS[providerId];
       if (liveResolver && !hasExplicitEnabledModels) {
         try {
           const live = await liveResolver(conn);
-          if (live?.models?.length) {
+          if (live?.models?.length || (antigravityConnections && Array.isArray(live?.models))) {
             rawModelIds = live.models.map((m) => m.id);
             liveModelKindById = new Map(
               live.models
@@ -745,7 +757,9 @@ export async function buildModelsList(kindFilter, options = {}) {
         // dynamically-discovered LLM models still surface vision/reasoning/search/tools.
         const liveCaps = liveCapabilitiesById.get(modelId);
         const serviceCaps = capabilitiesFromServiceKind(customKind || liveKind);
-        const caps = liveCaps || serviceCaps || (kind === LLM_KIND ? getCapabilitiesForModel(providerId, modelId) : null);
+        const caps = antigravityConnections && liveCaps && kind === LLM_KIND
+          ? { ...getCapabilitiesForModel(providerId, modelId), ...liveCaps }
+          : liveCaps || serviceCaps || (kind === LLM_KIND ? getCapabilitiesForModel(providerId, modelId) : null);
         if (caps) model.capabilities = caps;
         // Token limits under the snake_case names the OpenAI/OpenRouter
         // convention uses. `capabilities.contextWindow` is camelCase and nested,
@@ -770,7 +784,9 @@ export async function buildModelsList(kindFilter, options = {}) {
           // Selectable reasoning levels (the set the dashboard picker shows) so clients
           // can build their effort selector from the gateway instead of keeping a
           // per-model table. Omitted when the model has no reasoning.
-          const thinkingLevels = getThinkingLevels(providerId, modelId);
+          const thinkingLevels = antigravityConnections
+            ? (liveCaps?.thinkingLevels ?? (caps?.reasoning === false ? null : getThinkingLevels(providerId, modelId)))
+            : getThinkingLevels(providerId, modelId);
           if (Array.isArray(thinkingLevels) && thinkingLevels.length > 0) model.thinking_levels = thinkingLevels;
         }
         const isLlmEntry = kind === LLM_KIND || allowAsLlm;
@@ -781,7 +797,7 @@ export async function buildModelsList(kindFilter, options = {}) {
           caps: caps || getCapabilitiesForModel(providerId, modelId),
           levelInfo: isLlmEntry
             ? resolveModelThinkingLevels(providerId, modelId, {
-                caps: getCapabilitiesForModel(providerId, modelId),
+                caps: antigravityConnections ? caps : getCapabilitiesForModel(providerId, modelId),
                 liveCaps: liveCapabilitiesById.get(modelId),
               })
             : null,

@@ -86,6 +86,7 @@ export default function ProviderDetailPage() {
   const [liveModels, setLiveModels] = useState([]);
   // Live-catalog fetch warning/error (surfaced for zed only; cursor behavior unchanged).
   const [liveModelsError, setLiveModelsError] = useState(null);
+  const [antigravityCatalog, setAntigravityCatalog] = useState(null);
   const [kiloFreeModels, setKiloFreeModels] = useState([]);
   const [disabledModelIds, setDisabledModelIds] = useState([]);
   const [confirmState, setConfirmState] = useState(null);
@@ -168,9 +169,16 @@ export default function ProviderDetailPage() {
   const supportsApiKeyAuth = !!APIKEY_PROVIDERS[providerId] || authModes.includes("apikey");
   const isFreeNoAuth = !!FREE_PROVIDERS[providerId]?.noAuth;
   const staticModels = getModelsByProviderId(providerId);
-  const models = LIVE_MODEL_CATALOG_PROVIDERS.has(providerId) && liveModels.length > 0
-    ? liveModels
-    : applyQoderModelNames(staticModels, customModels, getProviderAlias(providerId));
+  const activeAntigravityCatalog = providerId === "antigravity" && antigravityCatalog?.connections === connections
+    ? antigravityCatalog
+    : null;
+  const models = activeAntigravityCatalog?.models ?? (
+    providerId !== "antigravity" && LIVE_MODEL_CATALOG_PROVIDERS.has(providerId) && liveModels.length > 0
+      ? liveModels
+      : applyQoderModelNames(staticModels, customModels, getProviderAlias(providerId))
+  );
+  const modelCatalogWarning = providerId === "antigravity" ? activeAntigravityCatalog?.warning
+    : providerId === "zed" ? liveModelsError : null;
   const providerAlias = getProviderAlias(providerId);
   
   const isOpenAICompatible = isOpenAICompatibleProvider(providerId);
@@ -491,6 +499,33 @@ export default function ProviderDetailPage() {
   // the provider id or connection list changes — no polling, no loop.
   // Cursor path is statement-identical to before; zed adds error surfacing.
   useEffect(() => {
+    if (providerId === "antigravity") {
+      const active = connections.filter((item) => item.isActive !== false && item.id);
+      let cancelled = false;
+      if (active.length === 0) return;
+      Promise.all(active.map(async ({ id }) => {
+        try {
+          const res = await fetch(`/api/providers/${id}/models`, { cache: "no-store" });
+          return res.ok ? await res.json() : null;
+        } catch {
+          return null;
+        }
+      })).then((results) => {
+        if (cancelled) return;
+        const live = results.filter((result) => result?.catalogSource === "live");
+        const selected = live.length ? live : results.filter(Boolean);
+        const byId = new Map();
+        for (const result of selected) {
+          for (const model of result.models || []) if (!byId.has(model.id)) byId.set(model.id, model);
+        }
+        const warning = selected.find((result) => result.warning)?.warning || (live.length < active.length
+          ? (live.length ? "Some Antigravity account catalogs are unavailable." : "Live Antigravity catalog unavailable. Showing the bundled model list.")
+          : null);
+        setAntigravityCatalog({ connections, models: selected.length ? [...byId.values()] : null, warning });
+      });
+      return () => { cancelled = true; };
+    }
+
     const isLiveCatalog = LIVE_MODEL_CATALOG_PROVIDERS.has(providerId);
     if (!isLiveCatalog) {
       setLiveModels([]);
@@ -1869,8 +1904,8 @@ export default function ProviderDetailPage() {
             })()}
           </div>
         )}
-        {providerId === "zed" && !!liveModelsError && (
-          <p className="text-xs text-red-500 mb-3 break-words">{liveModelsError}</p>
+        {modelCatalogWarning && (
+          <p className="text-xs text-red-500 mb-3 break-words">{modelCatalogWarning}</p>
         )}
         {renderModelsSection()}
       </Card>

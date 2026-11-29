@@ -25,7 +25,7 @@ export const MITM_TOOLS = {
       { id: "gemini-4-hydrogen-medium", name: "Gemini 4 Hydrogen (Medium)", alias: "gemini-4-hydrogen-medium" },
       { id: "gemini-4-hydrogen-low", name: "Gemini 4 Hydrogen (Low)", alias: "gemini-4-hydrogen-low" },
       { id: "gemini-3.8-flash-high", name: "Gemini 3.8 Flash (High)", alias: "gemini-3.8-flash-high" },
-      { id: "gemini-3.8-flash-medium", name: "Gemini 3.8 Flash (Medium) / Default", alias: "gemini-3.8-flash-medium", mandatory: true },
+      { id: "gemini-3.8-flash-medium", name: "Gemini 3.8 Flash (Medium)", alias: "gemini-3.8-flash-medium" },
       { id: "gemini-3.8-flash-low", name: "Gemini 3.8 Flash (Low)", alias: "gemini-3.8-flash-low" },
       { id: "gemini-3.7-flash-high", name: "Gemini 3.7 Flash (High)", alias: "gemini-3.7-flash-high" },
       { id: "gemini-3.7-flash-medium", name: "Gemini 3.7 Flash (Medium)", alias: "gemini-3.7-flash-medium" },

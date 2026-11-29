@@ -16,16 +16,34 @@ import {
   removeConnection,
 } from "../../open-sse/services/projectId.js";
 
+const proxyFetchSpy = vi.fn();
+vi.mock("../../open-sse/utils/proxyFetch.js", async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    proxyAwareFetch: (...args) => proxyFetchSpy(...args),
+    resolveRealIP: actual.resolveRealIP,
+  };
+});
+
 const require = createRequire(import.meta.url);
 const mitmConfig = require("../../src/mitm/config.js");
 const here = dirname(fileURLToPath(import.meta.url));
 
 function cloudCodeResponse(projectId) {
+  const payload = { cloudaicompanionProject: { id: projectId } };
   return {
     ok: true,
-    json: async () => ({ cloudaicompanionProject: { id: projectId } }),
+    status: 200,
+    headers: new Map(),
+    json: async () => payload,
+    text: async () => JSON.stringify(payload),
   };
 }
+
+afterEach(() => {
+  proxyFetchSpy.mockReset();
+});
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -49,15 +67,17 @@ describe("Gemini Cloud Code endpoint isolation", () => {
 
   it("uses the prod cloudcode host for Antigravity discovery but daily for chat", async () => {
     const connectionId = "antigravity-endpoint-test";
-    const fetchMock = vi.fn(async () => cloudCodeResponse("antigravity-project"));
-    vi.stubGlobal("fetch", fetchMock);
+    proxyFetchSpy.mockResolvedValue(cloudCodeResponse("antigravity-project"));
 
     await getProjectIdForConnection(connectionId, "token", "antigravity");
 
     // Discovery (loadCodeAssist) on PROD — daily host rejects auth/onboarding calls.
-    expect(fetchMock).toHaveBeenCalledWith(
+    // Antigravity discovery rides the identity-parity transport (proxyAwareFetch
+    // with a directFetch adapter) instead of global fetch.
+    expect(proxyFetchSpy).toHaveBeenCalledWith(
       "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist",
-      expect.objectContaining({ method: "POST" })
+      expect.objectContaining({ method: "POST", directFetch: expect.any(Function) }),
+      null
     );
     // Chat transport still uses the daily host to bypass prod 429.
     expect(antigravity.transport.baseUrls).toEqual(["https://daily-cloudcode-pa.googleapis.com"]);

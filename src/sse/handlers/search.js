@@ -1,3 +1,4 @@
+import { runAntigravityRequest } from "../services/antigravityOAuth.js";
 import {
   getProviderCredentials,
   markAccountUnavailable,
@@ -145,6 +146,7 @@ async function handleSingleProviderSearch(body, providerInput, request, apiKey, 
       credentials: null,
       log
     });
+
     if (result.success) return result.response;
     return result.response;
   }
@@ -199,9 +201,7 @@ async function handleSingleProviderSearch(body, providerInput, request, apiKey, 
 
     log.info("AUTH", `\x1b[32mUsing ${providerId} account: ${credentials.connectionName}\x1b[0m`);
 
-    const refreshedCredentials = await checkAndRefreshToken(providerId, credentials);
-
-    const result = await handleSearchCore({
+    const execute = (refreshedCredentials) => handleSearchCore({
       body: coreBody,
       provider: resolvedProvider,
       providerConfig,
@@ -219,6 +219,12 @@ async function handleSingleProviderSearch(body, providerInput, request, apiKey, 
         await clearAccountError(credentials.connectionId, credentials);
       }
     });
+
+    const result = providerId === "antigravity"
+      ? await runAntigravityRequest(credentials, execute, {
+        statusOf: (result, current) => current.projectId ? result.status : undefined,
+      })
+      : await execute(await checkAndRefreshToken(providerId, credentials));
 
     if (result.success) return result.response;
 

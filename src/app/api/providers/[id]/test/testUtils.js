@@ -1,9 +1,11 @@
+import { AntigravityOAuthError, withAntigravityOAuth } from "@/sse/services/antigravityOAuth.js";
 import { getProviderConnectionById, updateProviderConnection } from "@/lib/localDb";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { testProxyUrl } from "@/lib/network/proxyTest";
 import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider, AI_PROVIDERS } from "@/shared/constants/providers";
 import { getDefaultModel } from "open-sse/config/providerModels.js";
 import { ANTIGRAVITY_IDE_USER_AGENT } from "open-sse/providers/shared.js";
+import { ANTIGRAVITY_ACP_LOAD_CODE_ASSIST_BODY } from "open-sse/providers/antigravityAcp.js";
 import { probeBedrockCredentials } from "open-sse/executors/bedrock.js";
 import { resolveOllamaLocalHost, PROVIDERS } from "open-sse/config/providers.js";
 import { proxyAwareFetch } from "open-sse/utils/proxyFetch.js";
@@ -218,6 +220,8 @@ async function probeClineAccessToken(accessToken) {
 }
 
 const CLOUD_CODE_ASSIST_TEST_URL = "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist";
+// gemini-cli probe identity. Antigravity sends its own: the identity module's
+// canonical body, built from ANTIGRAVITY_METADATA ({"metadata":{"ideType":"ANTIGRAVITY"}}).
 const CLOUD_CODE_ASSIST_TEST_BODY = JSON.stringify({
   metadata: {
     ideType: "IDE_UNSPECIFIED",
@@ -240,16 +244,29 @@ function parseProviderErrorMessage(bodyText, fallback) {
 }
 
 async function probeCloudCodeAssistAccess(connection, accessToken, effectiveProxy = null) {
-  const userAgent = connection.provider === "antigravity"
-    ? (ANTIGRAVITY_CONFIG.loadCodeAssistUserAgent || ANTIGRAVITY_IDE_USER_AGENT)
-    : "google-api-nodejs-client/9.15.1 gemini-cli/0.34.0";
+  // Antigravity probes ride the ACP wire (urllib header block, BoringSSL TLS);
+  // the gemini-cli probe keeps its own client shape.
+  if (connection.provider === "antigravity") {
+    const { antigravityMetadataRequest } = await import("open-sse/providers/antigravityClient.js");
+    const res = await antigravityMetadataRequest(CLOUD_CODE_ASSIST_TEST_URL, {
+      accessToken,
+      body: ANTIGRAVITY_ACP_LOAD_CODE_ASSIST_BODY,
+      proxyOptions: effectiveProxy,
+    });
+    if (res.ok) return { valid: true, error: null };
+    return {
+      valid: false,
+      error: parseProviderErrorMessage(res.text, `API returned ${res.status}`),
+      status: res.status,
+    };
+  }
 
   const res = await fetchWithConnectionProxy(CLOUD_CODE_ASSIST_TEST_URL, {
     method: "POST",
     headers: {
       "Authorization": `Bearer ${accessToken}`,
       "Content-Type": "application/json",
-      "User-Agent": userAgent,
+      "User-Agent": "google-api-nodejs-client/9.15.1 gemini-cli/0.34.0",
     },
     body: CLOUD_CODE_ASSIST_TEST_BODY,
   }, effectiveProxy);
@@ -270,8 +287,8 @@ async function refreshOAuthToken(connection) {
   if (!refreshToken) return null;
 
   try {
-    if (provider === "gemini-cli" || provider === "antigravity") {
-      const config = provider === "gemini-cli" ? GEMINI_CONFIG : ANTIGRAVITY_CONFIG;
+    if (provider === "gemini-cli") {
+      const config = GEMINI_CONFIG;
       const response = await fetch("https://oauth2.googleapis.com/token", {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -371,6 +388,19 @@ function isTokenExpired(connection) {
 async function testOAuthConnection(connection, effectiveProxy = null) {
   const config = OAUTH_TEST_CONFIG[connection.provider];
   if (!config) return { valid: false, error: "Provider test not supported", refreshed: false };
+  if (connection.provider === "antigravity") {
+    let refreshed = false;
+    try {
+      const probe = await withAntigravityOAuth(connection, (current) => {
+        refreshed ||= current.accessToken !== connection.accessToken;
+        return probeCloudCodeAssistAccess(current, current.accessToken, effectiveProxy);
+      }, { proxyOptions: effectiveProxy });
+      return { valid: probe.valid, error: probe.error || null, refreshed };
+    } catch (error) {
+      if (!(error instanceof AntigravityOAuthError)) throw error;
+      return { valid: false, error: error.message, refreshed };
+    }
+  }
   if (!connection.accessToken) return { valid: false, error: "No access token", refreshed: false };
 
   // Cursor uses protobuf API - can only verify token exists, not test endpoint
@@ -400,7 +430,7 @@ async function testOAuthConnection(connection, effectiveProxy = null) {
     return { valid: true, error: null, refreshed: false, newTokens: null };
   }
 
-  if (connection.provider === "gemini-cli" || connection.provider === "antigravity") {
+  if (connection.provider === "gemini-cli") {
     const initial = await probeCloudCodeAssistAccess(connection, accessToken, effectiveProxy);
     if (initial.valid) return { valid: true, error: null, refreshed, newTokens };
 

@@ -20,6 +20,21 @@ for (const f of ADDED_FIELDS) {
   for (const id of Object.keys(baseline)) delete baseline[id][f];
 }
 
+// The Antigravity User-Agent carries the host's Go OS/arch (the ACP agent
+// reports the machine it runs on), so the snapshot stores a template and the
+// runtime value is normalised to it before comparison.
+const ANTIGRAVITY_UA = /^antigravity\/acp\/([^ ]+) \(aidev_client; os_type=[^;]+; arch=[^;]+; host_path=zed\/([^;]+); proxy_client=antigravity\/sdk\)$/;
+function normalizeProviderHeaders(providers) {
+  for (const id of Object.keys(providers)) {
+    const ua = providers[id]?.headers?.["User-Agent"];
+    if (typeof ua !== "string") continue;
+    const match = ANTIGRAVITY_UA.exec(ua);
+    if (match) providers[id].headers["User-Agent"] = "antigravity/acp/" + match[1] + " (aidev_client; os_type={host-configured-os}; arch={host-arch}; host_path=zed/" + match[2] + "; proxy_client=antigravity/sdk)";
+  }
+}
+normalizeProviderHeaders(current);
+normalizeProviderHeaders(baseline);
+
 const diffs = [];
 const allIds = new Set([...Object.keys(baseline), ...Object.keys(current)]);
 for (const id of allIds) {

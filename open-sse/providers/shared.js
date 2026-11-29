@@ -1,9 +1,9 @@
 import { setClaudeCliFallback } from "../utils/claudeCliVersion.js";
 import { platform, arch } from "os";
-// The version and the UA builder live in the MITM module (CJS): it also owns
-// the intercepted-client rewrite, so both layers share one source and cannot
-// drift. ESM importing CJS is natively supported; the reverse is not.
-import { ANTIGRAVITY_IDE_VERSION, buildAntigravityUserAgent } from "../../src/mitm/antigravityIdeVersion.js";
+// The provider emulates the Zed Antigravity ACP agent. Its identity lives in
+// open-sse/providers/antigravityAcp.js; the Hub desktop identity in the MITM
+// module stays there for intercepted desktop traffic only.
+import { ANTIGRAVITY_ACP_USER_AGENT } from "./antigravityAcp.js";
 
 // === OS/Arch helpers (Stainless fingerprint) ===
 export function mapStainlessOs() {
@@ -96,13 +96,28 @@ export const KIMI_CODING_BASE_URL = "https://api.kimi.com/coding/v1/messages";
 // Default base for dynamic compat providers (openai-compatible-* / anthropic-compatible-*) when user gives no baseUrl
 export const OPENAI_COMPAT_BASE = "https://api.openai.com/v1";
 export const ANTHROPIC_COMPAT_BASE = "https://api.anthropic.com/v1";
+export const ANTHROPIC_CLAUDE_RESPONSES = {
+  native: true,
+  structuredOutputs: true,
+  webSearch: "web_search_20250305",
+};
 
-// Official Antigravity Hub Desktop fingerprint captured from macOS arm64.
-// Keep this static even when 9router runs on Linux: the provider profile is
-// intentionally matching the Hub client, not the server host.
-export { ANTIGRAVITY_IDE_VERSION };
+export function isAnthropicCompatible(provider) {
+  return typeof provider === "string" && provider.startsWith("anthropic-compatible-");
+}
+
+export function isOfficialAnthropicBaseUrl(baseUrl) {
+  if (!baseUrl) return true;
+  return URL.canParse(baseUrl) && new URL(baseUrl).origin === new URL(ANTHROPIC_COMPAT_BASE).origin;
+}
+
+// Zed Antigravity ACP fingerprint, captured from agy_acp_server 1.5.2 hosted
+// by Zed (see docs/antigravity-client-fingerprint.md). The UA reports the host's
+// Go OS/arch and the Zed host_path, exactly as the ACP agent does.
 export const ANTIGRAVITY_IDE_BASE_URL = "https://daily-cloudcode-pa.googleapis.com";
-export const ANTIGRAVITY_IDE_USER_AGENT = buildAntigravityUserAgent(ANTIGRAVITY_IDE_VERSION);
+export { ANTIGRAVITY_ACP_USER_AGENT };
+// Backwards-compatible name for the provider UA (now the ACP/Zed surface).
+export const ANTIGRAVITY_IDE_USER_AGENT = ANTIGRAVITY_ACP_USER_AGENT;
 
 // Antigravity OAuth client credentials (public CLI client — duplicated in usage.js + src/lib/oauth)
 export const ANTIGRAVITY_OAUTH_CLIENT = {

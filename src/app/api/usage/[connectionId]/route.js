@@ -1,3 +1,4 @@
+import { AntigravityOAuthError, withAntigravityOAuth } from "@/sse/services/antigravityOAuth.js";
 // Ensure proxyFetch is loaded to patch globalThis.fetch
 import "open-sse/index.js";
 
@@ -169,6 +170,15 @@ export async function GET(request, { params }) {
       strictProxy: false,
     };
 
+    if (isOAuth && connection.provider === "antigravity") {
+      const usage = await withAntigravityOAuth(connection, (current) =>
+        getUsageForProvider(current, proxyOptions, { force }), {
+        proxyOptions: proxyConfig,
+        statusOf: (result) => isAuthExpiredMessage(result) ? 401 : undefined,
+      });
+      return Response.json(usage);
+    }
+
     // Refresh credentials only for OAuth connections (apikey has no token refresh)
     if (isOAuth) {
       try {
@@ -201,6 +211,6 @@ export async function GET(request, { params }) {
   } catch (error) {
     const provider = connection?.provider ?? "unknown";
     console.warn(`[Usage] ${provider}: ${error.message}`);
-    return Response.json({ error: error.message }, { status: 500 });
+    return Response.json({ error: error.message }, { status: error instanceof AntigravityOAuthError ? error.status : 500 });
   }
 }

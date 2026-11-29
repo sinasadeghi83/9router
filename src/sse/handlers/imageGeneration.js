@@ -1,3 +1,4 @@
+import { runAntigravityRequest } from "../services/antigravityOAuth.js";
 import {
   getProviderCredentials,
   markAccountUnavailable,
@@ -108,6 +109,7 @@ async function handleSingleModelImage(body, modelStr, { wantsStream, binaryOutpu
       credentials: null,
       binaryOutput,
     });
+
     if (result.success) return result.response;
     return errorResponse(result.status || HTTP_STATUS.BAD_GATEWAY, result.error || "Image generation failed");
   }
@@ -118,7 +120,11 @@ async function handleSingleModelImage(body, modelStr, { wantsStream, binaryOutpu
   let lastStatus = null;
 
   while (true) {
-    const credentials = await getProviderCredentials(provider, excludeConnectionIds, model, { preferredConnectionId });
+    const credentials = await getProviderCredentials(provider, excludeConnectionIds, model, { preferredConnectionId, checkAntigravityCatalog: true });
+
+    if (credentials?.modelUnavailable) {
+      return errorResponse(HTTP_STATUS.NOT_FOUND, `No Antigravity account offers model: ${model}`);
+    }
 
     if (!credentials || credentials.allRateLimited) {
       if (credentials?.allRateLimited) {
@@ -132,12 +138,13 @@ async function handleSingleModelImage(body, modelStr, { wantsStream, binaryOutpu
       return errorResponse(lastStatus || HTTP_STATUS.SERVICE_UNAVAILABLE, lastError || "All accounts unavailable");
     }
 
-    const refreshedCredentials = await checkAndRefreshToken(provider, credentials);
-
+    const regularCredentials = provider === "antigravity"
+      ? null
+      : await checkAndRefreshToken(provider, credentials);
     // Skip accounts the adapter knows cannot generate images (e.g. ChatGPT Free on codex)
     // without locking them: they stay usable for chat.
     const adapter = getImageAdapter(provider);
-    if (adapter?.canUseCredentials && !adapter.canUseCredentials(refreshedCredentials)) {
+    if (adapter?.canUseCredentials && !adapter.canUseCredentials(regularCredentials || credentials)) {
       log.info("IMAGE", `[${provider}/${model}] skip connection ${credentials.connectionId.slice(0, 8)}: plan not entitled to image generation`);
       excludeConnectionIds.add(credentials.connectionId);
       lastError = lastError || "No account entitled to image generation (ChatGPT Free plans are not supported)";
@@ -145,7 +152,7 @@ async function handleSingleModelImage(body, modelStr, { wantsStream, binaryOutpu
       continue;
     }
 
-    const result = await handleImageGenerationCore({
+    const execute = (refreshedCredentials) => handleImageGenerationCore({
       body,
       modelInfo: { provider, model },
       credentials: refreshedCredentials,
@@ -178,6 +185,10 @@ async function handleSingleModelImage(body, modelStr, { wantsStream, binaryOutpu
         }
       }
     });
+
+    const result = provider === "antigravity"
+      ? await runAntigravityRequest(credentials, execute)
+      : await execute(regularCredentials);
 
     if (result.success) return result.response;
 

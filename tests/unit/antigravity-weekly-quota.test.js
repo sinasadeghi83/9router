@@ -297,20 +297,15 @@ describe("fetchAntigravityWeeklyQuota", () => {
 
     await fetchAntigravityWeeklyQuota("token", "project-1");
 
-    expect(proxyAwareFetch).toHaveBeenCalledWith(
-      "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
-      expect.objectContaining({
-        method: "POST",
-        headers: expect.objectContaining({
-          "Authorization": "Bearer token",
-          "User-Agent": "antigravity/hub/2.33.0 darwin/arm64",
-          "Content-Type": "application/json",
-          "X-Client-Name": "antigravity",
-        }),
-        body: JSON.stringify({ project: "project-1" }),
-      }),
-      expect.any(Object),
-    );
+    const [, init] = proxyAwareFetch.mock.calls[0];
+    expect(init.method).toBe("POST");
+    expect(init.headers["Authorization"]).toBe("Bearer token");
+    expect(init.headers["User-Agent"]).toMatch(/^antigravity\/acp\/1\.5\.2 \(aidev_client; os_type=[a-z0-9]+; arch=[a-z0-9]+; host_path=zed\/1\.30\.2; proxy_client=antigravity\/sdk\)$/);
+    expect(init.headers).not.toHaveProperty("X-Client-Name");
+    expect(init.headers).not.toHaveProperty("X-Client-Version");
+    expect(init.body).toBe(JSON.stringify({ project: "project-1" }));
+    // The transport rebuilds the wire header set from the profile.
+    expect(init.directFetch.proxyCapable).toBe(true);
   });
 });
 
@@ -456,8 +451,8 @@ describe("weekly quota isolation from existing quota", () => {
             models: {
               "gemini-3.8-flash-high": {
                 displayName: "Gemini 3.8 Flash (High)",
-                // Exhausted model: no remainingFraction, future resetTime (5h window reset)
-                quotaInfo: { resetTime: "2026-09-13T12:00:00Z" },
+                // Upstream explicitly reports an exhausted model and its 5h reset.
+                quotaInfo: { remainingFraction: 0, resetTime: "2026-09-13T12:00:00Z" },
               },
             },
           }),

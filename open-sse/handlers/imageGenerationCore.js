@@ -124,6 +124,7 @@ export async function handleImageGenerationCore({
   // Handle 401/403 — try token refresh (skipped for noAuth providers)
   const executor = getExecutor(provider);
   if (
+    !credentials?.managedAntigravityOAuth &&
     !executor?.noAuth &&
     !adapter.noAuth &&
     (providerResponse.status === HTTP_STATUS.UNAUTHORIZED ||

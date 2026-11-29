@@ -1,4 +1,6 @@
-import { getProviderConnections, validateApiKey, updateProviderConnection, getSettings, getProxyPools } from "@/lib/localDb";
+import { listAntigravityCatalogs } from "./antigravityCatalog.js";
+import { antigravityAccountAllows, antigravityModelId, antigravityModelKey } from "open-sse/services/antigravityModels.js";
+import { getProviderConnections, validateApiKey, updateProviderConnection, getSettings, getProxyPools, getCustomModels, getModelAliases } from "@/lib/localDb";
 import { resolveConnectionProxyConfig, pickProxyPoolId } from "@/lib/network/connectionProxy";
 import { formatRetryAfter, checkFallbackError, isModelLockActive, buildModelLockUpdate, getEarliestModelLockUntil } from "open-sse/services/accountFallback.js";
 import { MAX_RATE_LIMIT_COOLDOWN_MS } from "open-sse/config/errorConfig.js";
@@ -32,6 +34,31 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
     : (excludeConnectionIds ? new Set([excludeConnectionIds]) : new Set());
   const preferredConnectionId = options?.preferredConnectionId || null;
   const requestedModel = options?.requestedModel || model;
+  const providerId = resolveProviderId(provider);
+  const isAntigravity = providerId === "antigravity";
+  const checksCatalog = isAntigravity && model && options.checkAntigravityCatalog === true;
+  const selectedModel = checksCatalog ? antigravityModelKey(model, options.modelBody) : model;
+  // Discovery can perform network I/O. Resolve it before taking the selection mutex.
+  const discovery = checksCatalog
+    ? await listAntigravityCatalogs(await getProviderConnections({ provider: providerId, isActive: true }))
+    : [];
+  const catalogs = new Map(discovery.map(({ connection, catalog }) => [connection.id, catalog]));
+  const requestedId = antigravityModelId(model).replace(/\([^()]+\)\s*$/, "");
+  const catalogMiss = discovery.some(({ catalog }) => catalog && !catalog.ids.has(selectedModel));
+  const customAliases = new Set(["ag", "antigravity", provider,
+    ...discovery.map(({ connection }) => connection.providerSpecificData?.prefix).filter(Boolean)]);
+  let configuredModel = false;
+  if (catalogMiss) {
+    const [customs, aliases] = await Promise.all([getCustomModels(), getModelAliases()]);
+    configuredModel = customs.some((custom) =>
+      customAliases.has(custom.providerAlias) && custom.id === requestedId
+    ) || Object.values(aliases).some((target) => {
+      if (typeof target !== "string") return false;
+      const slash = target.indexOf("/");
+      return slash !== -1 && customAliases.has(target.slice(0, slash)) &&
+        target.slice(slash + 1).replace(/\([^()]+\)\s*$/, "") === requestedId;
+    });
+  }
   // Acquire mutex to prevent race conditions
   const currentMutex = selectionMutex;
   let resolveMutex;
@@ -39,9 +66,6 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
 
   try {
     await currentMutex;
-
-    // Resolve alias to provider ID (e.g., "kc" -> "kilocode")
-    const providerId = resolveProviderId(provider);
 
     // Inject a virtual connection for no-auth free providers (with optional proxy pool from settings)
     if (FREE_PROVIDERS[providerId]?.noAuth) {
@@ -80,11 +104,23 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
     }
 
     // Antigravity quota cache is lazy: only populated after that account returns 409/429.
-    const isAntigravity = providerId === "antigravity";
     const antigravityQuotaCache = isAntigravity && model ? getAntigravityQuotaCache() : null;
 
+    const permitted = checksCatalog ? connections.filter((connection) => {
+      if (!antigravityAccountAllows(connection, requestedModel, selectedModel)) return false;
+      const catalog = catalogs.get(connection.id);
+      return !catalog || configuredModel || catalog.ids.has(selectedModel);
+    }) : connections;
+    const verified = checksCatalog && !configuredModel
+      ? permitted.filter((connection) => catalogs.get(connection.id)?.ids.has(selectedModel))
+      : [];
+    const eligible = verified.length ? verified : permitted;
+    if (checksCatalog && eligible.length === 0 && excludeSet.size === 0) {
+      return { modelUnavailable: true };
+    }
+
     // Filter out model-locked, excluded, and Antigravity quota-exhausted connections.
-    const availableConnections = connections.filter(c => {
+    const availableConnections = eligible.filter(c => {
       if (excludeSet.has(c.id)) return false;
       if (isModelLockActive(c, model)) return false;
       const enabled = c.providerSpecificData?.enabledModels;
@@ -92,7 +128,7 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
       // Antigravity: skip if live quota exhausted for this model
       if (isAntigravity && model && antigravityQuotaCache) {
         const connQuotas = antigravityQuotaCache.get(c.id);
-        const quota = getAntigravityModelQuota(connQuotas, model) || connQuotas?.[model];
+        const quota = getAntigravityModelQuota(connQuotas, selectedModel) || connQuotas?.[model];
         if (quota && quota.remainingPercentage <= 0 && quota.resetAt && new Date(quota.resetAt).getTime() > Date.now()) {
           const account = c.id?.slice(0, 8) || "unknown";
           log.info("AG_QUOTA", `${account} | CACHE_BLOCK ${model} — skip upstream until ${quota.resetAt}`);
@@ -114,12 +150,12 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
 
     if (availableConnections.length === 0) {
       // Find earliest persistent lock or lazy Antigravity quota-cache reset for retry timing.
-      const lockedConns = connections.filter(c => isModelLockActive(c, model));
+      const lockedConns = eligible.filter(c => isModelLockActive(c, model));
       const expiries = lockedConns.map(c => getEarliestModelLockUntil(c)).filter(Boolean);
       if (isAntigravity && model && antigravityQuotaCache) {
-        connections.forEach((c) => {
+        eligible.forEach((c) => {
           const connQuotas = antigravityQuotaCache.get(c.id);
-          const quota = getAntigravityModelQuota(connQuotas, model) || connQuotas?.[model];
+          const quota = getAntigravityModelQuota(connQuotas, selectedModel) || connQuotas?.[model];
           const resetAt = quota?.resetAt;
           if (resetAt && new Date(resetAt).getTime() > Date.now()) expiries.push(resetAt);
         });

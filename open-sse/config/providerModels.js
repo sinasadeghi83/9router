@@ -139,6 +139,13 @@ export function getModelUpstreamId(aliasOrId, modelId, clientBody = null) {
     }
   }
 
+  // An explicit Antigravity tier selects both the upstream model and its thinking level.
+  if (aliasOrId === "ag" || aliasOrId === "antigravity") {
+    const explicitTier = baseId?.match(/^gemini-4-(?:neon|hydrogen|carbon|argon)-(low|medium|high|xhigh)$/)?.[1];
+    const preset = explicitTier && findModel(models, baseId, aliasOrId)?.upstreamModelId;
+    if (preset) return preset;
+  }
+
   // Look for tiered variant first if a tier was requested (e.g. gemini-3.8-flash-high)
   const tierHit = level ? findTierEntry(models, baseId, level, aliasOrId) : null;
   const tier = tierHit?.tier || (TIER_FALLBACKS[level]?.at(-1) ?? level);

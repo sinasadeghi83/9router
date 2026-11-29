@@ -192,7 +192,7 @@ function safeTargetHost(url) {
 /**
  * Resolve real IP using Google DNS (bypass system DNS)
  */
-async function resolveRealIP(hostname) {
+export async function resolveRealIP(hostname) {
   const cached = DNS_CACHE.get(hostname);
   if (cached && Date.now() < cached.expiry) return cached.ip;
 
@@ -540,6 +540,11 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
     try {
       const parsedUrl = new URL(targetUrl);
       const realIP = await resolveRealIP(parsedUrl.hostname);
+      // An adapter that owns TCP+TLS also owns DNS: hand it the same pinned
+      // address so the MITM-hosts redirect can never capture its connection.
+      if (realIP && options.directFetch) {
+        return await options.directFetch(url, { ...options, resolvedIp: realIP }, "");
+      }
       if (realIP) return await createBypassRequest(parsedUrl, realIP, options);
     } catch (error) {
       console.warn(`[ProxyFetch] MITM bypass failed: ${error.message}`);

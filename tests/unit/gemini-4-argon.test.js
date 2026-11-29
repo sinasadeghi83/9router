@@ -79,10 +79,10 @@ describe("Gemini 4 Argon Antigravity tier", () => {
 
 describe("Gemini 4 Antigravity catalog and thinking levels (#5785)", () => {
   it.each([
-    ["gemini-4-carbon", "gemini-4-carbon-high", "high", ["low", "medium", "high"]],
-    ["gemini-4-argon", "gemini-4-argon-high", "high", ["low", "medium", "high"]],
-    ["gemini-4-neon", "gemini-4-neon-high", "high", ["low", "medium", "high", "xhigh"]],
-    ["gemini-4-hydrogen", "gemini-4-hydrogen-high", "high", ["low", "medium", "high", "xhigh"]],
+    ["gemini-4-carbon", "gemini-4-carbon-medium", "medium", ["low", "medium", "high"]],
+    ["gemini-4-argon", "gemini-4-argon-medium", "medium", ["low", "medium", "high"]],
+    ["gemini-4-neon", "gemini-4-neon-medium", "medium", ["low", "medium", "high", "xhigh"]],
+    ["gemini-4-hydrogen", "gemini-4-hydrogen-medium", "medium", ["low", "medium", "high", "xhigh"]],
   ])("maps base alias %s to %s(%s) with expected thinking levels", (baseId, expectedWire, expectedLevel, expectedLevels) => {
     const upstreamModel = getModelUpstreamId("ag", baseId);
     expect(upstreamModel).toBe(`${expectedWire}(${expectedLevel})`);

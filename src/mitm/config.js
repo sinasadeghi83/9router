@@ -51,9 +51,10 @@ function isChatRequest(tool, req) {
 // Synonym map: rawModel from request → canonical alias key in mitmAlias DB
 const MODEL_SYNONYMS = {
   antigravity: {
-    "gemini-default": "gemini-3.8-flash-medium",
-    // Hydrogen tiers keep their own slot; a bare id takes the model's default "high" tier.
-    "gemini-4-hydrogen": "gemini-4-hydrogen-high",
+    "gemini-4-hydrogen": "gemini-4-hydrogen-medium",
+    "gemini-4-neon": "gemini-4-neon-medium",
+    "gemini-4-carbon": "gemini-4-carbon-medium",
+    "gemini-4-argon": "gemini-4-argon-medium",
     "gemini-3.5-flash-high": "gemini-3.8-flash-high",
     "gemini-3.5-flash-medium": "gemini-3.8-flash-medium",
     "gemini-3.5-flash-low": "gemini-3.8-flash-low",
@@ -133,7 +134,7 @@ const MODEL_PATTERNS = {
 // keystroke. Without this guard the broad `flash` pattern in MODEL_PATTERNS hijacks them onto the
 // flash-agent slot. Verified via MITM dump capture of streamGenerateContent (see AI_JOURNAL).
 const MODEL_NO_MAP = {
-  antigravity: [/^tab[_-]/i],
+  antigravity: [/^tab[_-]/i, /(?:^|[-_])orchestrator(?:$|[-_])/i],
 };
 
 // URL substrings whose request/response should NOT be dumped to file (telemetry, polling, empty)
@@ -169,7 +170,7 @@ function isBinaryData(buffer) {
 }
 
 // Extract model from URL path (Gemini), body (OpenAI/Anthropic), or Kiro conversationState.
-function extractModel(url, body) {
+function extractModel(url, body, tool) {
   const urlMatch = url.match(/\/models\/([^/:]+)/);
   const urlModel = urlMatch?.[1] || null;
 
@@ -182,6 +183,18 @@ function extractModel(url, body) {
     }
     const model = urlModel || parsed.model || null;
     const cleanModelName = String(model).replace(/^models\//, "");
+    if (tool === "antigravity") {
+      const gemini4 = /^(gemini-4-(hydrogen|neon|carbon|argon))(?:\(([^()]+)\))?$/.exec(cleanModelName);
+      if (gemini4) {
+        const [, family, name, explicit] = gemini4;
+        let level = String(explicit || parsed.request?.generationConfig?.thinkingConfig?.thinkingLevel ||
+          parsed.generationConfig?.thinkingConfig?.thinkingLevel || parsed.reasoning_effort || "medium").toLowerCase();
+        if (level === "max") level = "xhigh";
+        if (level === "minimal") level = "low";
+        if (level === "xhigh" && name !== "hydrogen" && name !== "neon") level = "high";
+        if (["low", "medium", "high", "xhigh"].includes(level)) return `${family}-${level}`;
+      }
+    }
     if (cleanModelName === "gemini-3.6-flash-tiered" || cleanModelName === "gemini-3.7-flash-tiered" || cleanModelName === "gemini-3.8-flash-tiered") {
       const ver = cleanModelName.includes("3.8") ? "3.8" : cleanModelName.includes("3.7") ? "3.7" : "3.6";
       const rawLevel = parsed.request?.generationConfig?.thinkingConfig?.thinkingLevel

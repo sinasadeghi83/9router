@@ -141,7 +141,11 @@ export class BaseExecutor {
       const mergedSignal = signal ? AbortSignal.any([signal, connectCtrl.signal]) : connectCtrl.signal;
 
       try {
-        const bodyStr = JSON.stringify(transformedBody);
+        // Executors may need a byte-exact serializer (the Antigravity ACP
+        // client speaks Python json.dumps). Default stays JSON.stringify.
+        const bodyStr = typeof this.serializeBody === "function"
+          ? this.serializeBody(transformedBody)
+          : JSON.stringify(transformedBody);
         const fetchT0 = Date.now();
         dbg("FETCH", `${this.provider.toUpperCase()} → ${url} | body=${bodyStr.length}B | connectTimeout=${timeoutMs}ms`);
         const effectiveProxyOptions = forceFreshSocketByUrl[urlIndex]

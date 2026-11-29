@@ -195,10 +195,10 @@ describe("Antigravity (Cloud Code envelope) long decode", () => {
     expect(events.map((e) => e.response.candidates[0].finishReason).filter(Boolean)).toEqual(["STOP"]);
   });
 
-  it("still caps models without long decode at 64000", async () => {
+  it("still caps models without long decode at the ACP budget (65535)", async () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({ response: { candidates: [cand([{ text: "x" }], { finishReason: "STOP" })] } }));
     await run("gemini-4-argon-high", 300000);
-    expect(sentBody(0).request.generationConfig.maxOutputTokens).toBe(64000);
+    expect(sentBody(0).request.generationConfig.maxOutputTokens).toBe(65535);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

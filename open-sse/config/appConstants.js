@@ -84,9 +84,6 @@ export const CLIENT_METADATA = {
 // Internal anti-loop header
 export const INTERNAL_REQUEST_HEADER = { name: "x-request-source", value: "local" };
 
-// Suffix added to client tools when forwarding to Antigravity provider (anti-ban cloaking)
-export const AG_TOOL_SUFFIX = "_ide";
-
 // Suffix added to client tools when forwarding to Claude provider (anti-ban cloaking)
 export const CLAUDE_TOOL_SUFFIX = "_ide";
 
@@ -115,32 +112,7 @@ export const CC_DEFAULT_TOOLS = new Set([
   "ExitPlanMode",
 ]);
 
-// AG native default tools — kept as decoys with neutral description/properties
-// These names must match exactly what AG sends in the real request log
-export const AG_DEFAULT_TOOLS = new Set([
-  "browser_subagent",
-  "command_status",
-  "find_by_name",
-  "generate_image",
-  "grep_search",
-  "list_dir",
-  "list_resources",
-  "multi_replace_file_content",
-  "notify_user",
-  "read_resource",
-  "read_terminal",
-  "read_url_content",
-  "replace_file_content",
-  "run_command",
-  "search_web",
-  "send_command_input",
-  "task_boundary",
-  "view_content_chunk",
-  "view_file",
-  "write_to_file"
-]);
-
-// Antigravity chat/stream headers
+// Antigravity chat/stream headers (Zed ACP surface)
 export const ANTIGRAVITY_HEADERS = {
   "User-Agent": ANTIGRAVITY_IDE_USER_AGENT
 };
@@ -167,8 +139,9 @@ export const LOAD_CODE_ASSIST_HEADERS = {
   "Client-Metadata": JSON.stringify({ ideType: IDE_TYPE.ANTIGRAVITY, platform: getPlatformEnum(), pluginType: PLUGIN_TYPE.GEMINI }),
 };
 
-// Real Antigravity IDE doesn't send X-Goog-Api-Client/Client-Metadata on loadCodeAssist/onboardUser —
-// Google's backend fingerprints those and silently refuses to provision a cloudaicompanionProject.
+// The ACP agent sends no X-Goog-Api-Client/Client-Metadata on loadCodeAssist or
+// onboardUser; Google fingerprints those and silently refuses to provision a
+// cloudaicompanionProject.
 export const ANTIGRAVITY_LOAD_CODE_ASSIST_HEADERS = {
   "Content-Type": "application/json",
   "User-Agent": ANTIGRAVITY_IDE_USER_AGENT,
@@ -206,8 +179,12 @@ export const ANTIGRAVITY_PROMPT_REWRITES = [
   { from: /You are a personal assistant running inside OpenClaw\./gi, to: "You are a personal assistant running inside Antigravity." }
 ];
 
-// Official Antigravity 2.33.0 identity, sent ahead of every generation request.
-export const ANTIGRAVITY_DEFAULT_SYSTEM = "You are Antigravity Agent, a powerful agentic AI coding assistant designed by the Google engineering team.\nYou are pair programming with a USER to solve their coding task. The task may require creating a new codebase, modifying or debugging an existing codebase, or simply answering a question.\nThe USER will send you requests, which you must always prioritize addressing. User requests are enclosed within <USER_REQUEST> tags.";
+// Antigravity agent instructions, sent ahead of generation requests.
+// The ACP agent opens its system prompt with this identity line (captured from
+// its streamGenerateContent body). The remaining sentences are unchanged 9router
+// anti-gating text; the full ACP system prompt is not reproduced (see the
+// residual list in docs/antigravity-client-fingerprint.md).
+export const ANTIGRAVITY_DEFAULT_SYSTEM = "You are Antigravity, a powerful agentic AI assistant designed by the Google DeepMind team.\nYou are pair programming with a USER to solve their coding task. The task may require creating a new codebase, modifying or debugging an existing codebase, or simply answering a question.\nThe USER will send you requests, which you must always prioritize addressing. User requests are enclosed within <USER_REQUEST> tags.";
 
 // Derived from registry oauth.refreshLeadMs
 export const REFRESH_LEAD_MS = Object.fromEntries(
