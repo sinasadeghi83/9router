@@ -24,57 +24,44 @@ on:
 
 concurrency:
   group: publish-cli-master-sina
-  cancel-in-progress: false
+  queue: max
 
 permissions:
-  contents: write
-  id-token: write
+  contents: read
 
 jobs:
-  publish:
-    name: Build & Publish @sinatechs/9router
+  validate:
+    name: Validate release ref and inputs
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag_name: ${{ steps.version.outputs.tag_name }}
+      is_prerelease: ${{ steps.version.outputs.is_prerelease }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Verify commit belongs to master-sina
         run: |
-          echo "Verifying branch restrictions for master-sina..."
-          git fetch origin master-sina:refs/remotes/origin/master-sina
-
-          # 1. On workflow_dispatch, enforce execution from branch master-sina
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            if [ "${{ github.ref_name }}" != "master-sina" ]; then
-              echo "::error::Manual workflow dispatch is strictly restricted to branch 'master-sina' (triggered on: ${{ github.ref_name }})."
-              exit 1
-            fi
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" != refs/heads/master-sina ]]; then
+            echo "::error::Manual workflow dispatch is restricted to master-sina."
+            exit 1
           fi
-
-          # 2. Verify that the commit being published is an ancestor of origin/master-sina
-          if ! git merge-base --is-ancestor ${{ github.sha }} origin/master-sina; then
-            echo "::error::Publishing is strictly restricted to commits on branch 'master-sina'. Commit ${{ github.sha }} is not an ancestor of origin/master-sina."
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/master-sina; then
+            echo "::error::Commit $GITHUB_SHA does not belong to master-sina."
             exit 1
           fi
 
-          echo "✅ Commit ${{ github.sha }} successfully verified on branch master-sina."
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 12.4.2
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: "pnpm"
-          registry-url: "https://registry.npmjs.org"
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - name: Validate npm dist-tag
+        env:
+          DIST_TAG: ${{ inputs.dist_tag || 'latest' }}
+        run: |
+          if [[ ! "$DIST_TAG" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]; then
+            echo "::error::Use an npm dist-tag such as latest, beta, or next."
+            exit 1
+          fi
 
       - name: Validate tag and package version
         id: version
@@ -84,8 +71,9 @@ jobs:
 
           const pkg = JSON.parse(fs.readFileSync('./cli/package.json', 'utf8'));
           const version = pkg.version;
-          if (!version) {
-            console.error('::error::No version found in cli/package.json');
+          const appVersion = JSON.parse(fs.readFileSync('./package.json', 'utf8')).version;
+          if (!version || appVersion !== version) {
+            console.error('::error::The root and CLI package versions must match.');
             process.exit(1);
           }
           console.log(`CLI Package Version: ${version}`);
@@ -109,60 +97,115 @@ jobs:
           }
           NODE
 
+  test:
+    needs: validate
+    uses: ./.github/workflows/ci.yml
+
+  tray:
+    needs: test
+    uses: ./.github/workflows/tray-binaries.yml
+    permissions:
+      contents: write
+    with:
+      publish: ${{ inputs.dry_run != true }}
+
+  publish:
+    name: Build & Publish @sinatechs/9router
+    needs: [validate, tray]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.4.2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          registry-url: https://registry.npmjs.org
+      - run: pnpm install --frozen-lockfile
+
+      - name: Pin the tray asset in the CLI package
+        env:
+          TRAY_SHA256: ${{ needs.tray.outputs.sha256 }}
+          TRAY_URL: ${{ needs.tray.outputs.url }}
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const { TRAY_SHA256: sha256, TRAY_URL: url } = process.env;
+          if (!/^[0-9a-f]{64}$/.test(sha256) ||
+              !url.endsWith(`/tray_darwin_arm64-${sha256}`)) {
+            throw new Error('Invalid tray workflow outputs');
+          }
+          fs.writeFileSync('cli/hooks/trayArm64Asset.json', JSON.stringify({ url, sha256 }) + '\n');
+          NODE
+
       - name: Build CLI package
         run: pnpm --dir cli run build
 
       - name: Smoke test CLI binary
+        env:
+          EXPECTED_VERSION: ${{ needs.validate.outputs.version }}
         run: |
           node cli/cli.js --help
           CLI_OUTPUT_VERSION=$(node cli/cli.js --version)
           echo "CLI Output Version: $CLI_OUTPUT_VERSION"
-          if [ "$CLI_OUTPUT_VERSION" != "${{ steps.version.outputs.version }}" ]; then
-            echo "::error::CLI binary reported version $CLI_OUTPUT_VERSION, expected ${{ steps.version.outputs.version }}"
+          if [ "$CLI_OUTPUT_VERSION" != "$EXPECTED_VERSION" ]; then
+            echo "::error::CLI binary reported version $CLI_OUTPUT_VERSION, expected $EXPECTED_VERSION"
             exit 1
           fi
 
       - name: Pack CLI package into tarball
         id: pack
+        env:
+          EXPECTED_VERSION: ${{ needs.validate.outputs.version }}
         run: |
-          TARBALL_PATH=$(pnpm --dir cli pack --pack-destination "${{ github.workspace }}" | tail -n 1)
-          if [ ! -f "$TARBALL_PATH" ]; then
-            TARBALL_PATH="${{ github.workspace }}/sinatechs-9router-${{ steps.version.outputs.version }}.tgz"
-          fi
+          pnpm --dir cli pack --pack-destination "$RUNNER_TEMP"
+          TARBALL_PATH="$RUNNER_TEMP/sinatechs-9router-$EXPECTED_VERSION.tgz"
           if [ ! -f "$TARBALL_PATH" ]; then
             echo "::error::Tarball file not found at $TARBALL_PATH"
             exit 1
           fi
           TARBALL_PATH=$(realpath "$TARBALL_PATH")
+          tar -xOzf "$TARBALL_PATH" package/hooks/trayArm64Asset.json |
+            cmp cli/hooks/trayArm64Asset.json -
           echo "Packed tarball: $TARBALL_PATH"
           ls -lh "$TARBALL_PATH"
-          echo "tarball_path=$TARBALL_PATH" >> $GITHUB_OUTPUT
+          echo "tarball_path=$TARBALL_PATH" >> "$GITHUB_OUTPUT"
 
       - name: Upload tarball artifact
         uses: actions/upload-artifact@v4
         with:
-          name: sinatechs-9router-${{ steps.version.outputs.version }}
+          name: sinatechs-9router-${{ needs.validate.outputs.version }}
           path: ${{ steps.pack.outputs.tarball_path }}
           if-no-files-found: error
 
       - name: Publish to official npm registry
         if: ${{ inputs.dry_run != true }}
+        env:
+          DIST_TAG: ${{ inputs.dist_tag || 'latest' }}
+          CLI_TARBALL: ${{ steps.pack.outputs.tarball_path }}
         run: |
-          pnpm --dir cli publish \
+          pnpm --dir cli publish "$CLI_TARBALL" \
             --access public \
             --no-git-checks \
             --ignore-scripts \
-            --tag "${{ inputs.dist_tag != '' && inputs.dist_tag || 'latest' }}" \
+            --tag "$DIST_TAG" \
             --provenance
 
       - name: Create GitHub Release
         if: ${{ inputs.dry_run != true && (startsWith(github.ref, 'refs/tags/v') || inputs.create_release != false) }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.version.outputs.tag_name }}
+          tag_name: ${{ needs.validate.outputs.tag_name }}
           target_commitish: ${{ github.sha }}
-          name: "Release ${{ steps.version.outputs.tag_name }}"
+          name: "Release ${{ needs.validate.outputs.tag_name }}"
           files: ${{ steps.pack.outputs.tarball_path }}
           generate_release_notes: true
-          prerelease: ${{ steps.version.outputs.is_prerelease == 'true' }}
-          make_latest: ${{ steps.version.outputs.is_prerelease == 'true' && 'false' || 'true' }}
+          prerelease: ${{ needs.validate.outputs.is_prerelease == 'true' }}
+          make_latest: ${{ needs.validate.outputs.is_prerelease == 'true' && 'false' || 'true' }}

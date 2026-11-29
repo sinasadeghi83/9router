@@ -23,17 +23,8 @@ const SYSTRAY_PKG = "systray2";
 const SYSTRAY_VERSION = "2.1.4";
 const LEGACY_SYSTRAY_PKG = "systray";
 
-// Pinned `tray-binaries` release rather than `latest`, so the URL is stable and
-// the artifact can only change by a deliberate re-upload. The workflow's publish
-// step re-derives this repo from the literal below and refuses to upload
-// anywhere else, so the integrity gate can't drift from what clients fetch.
-//
-// The asset is built by .github/workflows/tray-binaries.yml on a macos-15 runner.
-// cgo compiles AppKit against the runner's SDK, so this value tracks that image:
-// when GitHub updates it the sha changes, the workflow refuses to publish, and
-// this constant must be bumped in the same change as the re-upload.
-const ARM64_TRAY_URL = "https://github.com/decolua/9router/releases/download/tray-binaries/tray_darwin_arm64";
-const ARM64_TRAY_SHA256 = "487e3c365aaa1eb6ad295bf3989711e975b52cee07505bf641c8559954881c81";
+// Official releases include the URL and SHA-256 of their own native tray build.
+const ARM64_TRAY_MANIFEST = path.join(__dirname, "trayArm64Asset.json");
 const ARM64_RETRY_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 
 function hasSystray() {
@@ -128,17 +119,18 @@ function arm64AttemptMarker() {
 
 // ensureTrayRuntime runs synchronously on every `9router` start (cli.js), so a
 // failed download must not re-block the next launch. Retry at most daily.
-function recentlyAttemptedArm64() {
+function recentlyAttemptedArm64(sha256) {
   try {
-    const at = Number(fs.readFileSync(arm64AttemptMarker(), "utf8").trim());
-    return Number.isFinite(at) && Date.now() - at < ARM64_RETRY_COOLDOWN_MS;
+    const [attemptedSha, timestamp] = fs.readFileSync(arm64AttemptMarker(), "utf8").split(" ");
+    const at = Number(timestamp);
+    return attemptedSha === sha256 && Number.isFinite(at) && Date.now() - at < ARM64_RETRY_COOLDOWN_MS;
   } catch {
     return false;
   }
 }
 
-function markArm64Attempt() {
-  try { fs.writeFileSync(arm64AttemptMarker(), String(Date.now())); } catch {}
+function markArm64Attempt(sha256) {
+  try { fs.writeFileSync(arm64AttemptMarker(), `${sha256} ${Date.now()}`); } catch {}
 }
 
 // Cleared on success so the cooldown only ever throttles *failures*. Without
@@ -180,20 +172,26 @@ function ensureArm64TrayBin() {
   const binPath = path.join(getRuntimeNodeModules(), SYSTRAY_PKG, "traybin", "tray_darwin_release");
   if (!fs.existsSync(binPath)) return { skipped: true };
   if (isArm64MachO(binPath)) return { native: true };
-  if (recentlyAttemptedArm64()) return { deferred: true };
+  if (!fs.existsSync(ARM64_TRAY_MANIFEST)) return { skipped: true };
 
-  markArm64Attempt();
-  console.log("⏳ Downloading native Apple Silicon tray binary...");
   // pid-scoped: two concurrent starts (postinstall racing cli.js, or two
   // terminals) would otherwise interleave writes to one file, fail each other's
   // checksum, and delete each other's in-flight download from the catch below.
   const tmp = `${binPath}.arm64.${process.pid}.tmp`;
   try {
-    downloadFile(ARM64_TRAY_URL, tmp, 30);
+    const { url, sha256 } = JSON.parse(fs.readFileSync(ARM64_TRAY_MANIFEST, "utf8"));
+    if (typeof sha256 !== "string" || !/^[0-9a-f]{64}$/.test(sha256) || typeof url !== "string" ||
+        !url.endsWith(`/tray_darwin_arm64-${sha256}`)) {
+      throw new Error("invalid native tray manifest");
+    }
+    if (recentlyAttemptedArm64(sha256)) return { deferred: true };
+    markArm64Attempt(sha256);
+    console.log("⏳ Downloading native Apple Silicon tray binary...");
+    downloadFile(url, tmp, 30);
     const sum = sha256File(tmp);
     // Integrity matters more than usual: this is an executable that runs on
     // every Apple Silicon user's machine.
-    if (sum !== ARM64_TRAY_SHA256) throw new Error(`checksum mismatch (got ${sum.slice(0, 12)}…)`);
+    if (sum !== sha256) throw new Error(`checksum mismatch (got ${sum.slice(0, 12)}…)`);
     if (!isArm64MachO(tmp)) throw new Error("downloaded file is not an arm64 Mach-O");
     fs.chmodSync(tmp, 0o755);
     fs.renameSync(tmp, binPath);

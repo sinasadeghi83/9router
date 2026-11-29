@@ -6,9 +6,8 @@
 // Must run on macOS: getlantern/systray is cgo against AppKit, so the arm64
 // slice needs a real macOS SDK. Requires Go on PATH (`mise use -g go@latest`).
 //
-// Output is NOT reproducible across Go versions even with -s -w, so after a
-// rebuild you must re-upload the asset and update ARM64_TRAY_SHA256 in
-// hooks/trayRuntime.js — this script prints both and fails if they diverge.
+// The release workflows publish the output using its SHA-256 and pin that
+// exact build in the CLI package.
 
 const { execFileSync, spawnSync } = require("child_process");
 const crypto = require("crypto");
@@ -22,7 +21,6 @@ const UPSTREAM_COMMIT = "6eddc917bf39fcc0d95b57a0741d0c065fbd1e23";
 
 const outDir = path.join(__dirname, "..", ".tray-build");
 const outFile = path.join(outDir, "tray_darwin_arm64");
-const trayRuntimePath = path.join(__dirname, "..", "hooks", "trayRuntime.js");
 
 function fail(msg) {
   console.error(`\n❌ ${msg}`);
@@ -62,9 +60,8 @@ console.log(`HEAD: ${head}`);
 run("go", ["mod", "download"], { cwd: srcDir });
 
 console.log("\nBuilding darwin/arm64...");
-// -trimpath strips the local build directory from the binary, so two builds
-// from the same commit + Go version hash identically regardless of where they
-// ran. Without it the pinned sha256 could never be regenerated.
+// -trimpath strips local build paths. The Go version and macOS SDK still
+// affect the resulting bytes.
 run("go", ["build", "-trimpath", "-ldflags", "-s -w", "-o", outFile, "tray.go"], {
   cwd: srcDir,
   env: { ...process.env, CGO_ENABLED: "1", GOOS: "darwin", GOARCH: "arm64" }
@@ -91,18 +88,3 @@ console.log(`\n✅ ${outFile}`);
 console.log(`   arch:     arm64 (ad-hoc signed, verified)`);
 console.log(`   size:     ${sizeMb} MB`);
 console.log(`   sha256:   ${sha256}`);
-
-// Whitespace-tolerant: a formatter could wrap the assignment across lines, and
-// a null match must fail loudly rather than silently read as "no pin".
-const pinMatch = fs.readFileSync(trayRuntimePath, "utf8").match(/ARM64_TRAY_SHA256\s*=\s*"([0-9a-f]{64})"/);
-if (!pinMatch) fail(`could not find ARM64_TRAY_SHA256 in ${trayRuntimePath}`);
-const pinned = pinMatch[1];
-if (pinned === sha256) {
-  console.log(`\n   Matches ARM64_TRAY_SHA256 in hooks/trayRuntime.js — no code change needed.`);
-} else {
-  console.log(`\n⚠️  Differs from ARM64_TRAY_SHA256 in hooks/trayRuntime.js (${pinned}).`);
-  console.log(`   Re-upload the release asset, then update that constant to the sha256 above.`);
-}
-
-console.log(`\nNext: upload to the pinned release tag, keeping the asset name stable:`);
-console.log(`   gh release upload tray-binaries "${outFile}" --clobber`);
