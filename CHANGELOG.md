@@ -1,3 +1,19 @@
+# v0.5.128 (2026-11-29)
+
+## Features
+- **Antigravity prompt normalization**: system prompts from third-party agents and CLIs are rewritten before they reach Antigravity instead of paying a fake `429` round trip on every turn. Covered: OpenAI Codex (GPT-5 and GPT-6/`gpt-6.2-sol`), DeepSeek Harness, MiniMax Code, Z.ai Code and ZCode, Qwen Code, Cline, Roo Code, Kilo Code, Windsurf Cascade, Trae, Cursor, Kiro, Crush, Factory Droid, Sourcegraph Amp, Augment Agent, GitHub Copilot CLI and Claude Code. Branded openers become the captured ACP identity, later brand mentions are renamed case-preservingly, and known fingerprint lines are removed; the client's remaining instructions are preserved.
+- **Grounded Antigravity search**: search resolves an allowed, non-image model from the account's live catalog (`supportsGrounding`/`supportsGoogleSearch`/`supportsWebSearch`), falls back to a known Gemini search model, and sends the same scalar project id and connection proxy options as generation traffic. Accounts with no grounded model are skipped instead of failing upstream.
+
+## Fixes
+- **Antigravity envelope**: generation requests send the scalar Cloud Code project id (image and streaming Responses included) and normalize the stored project value; only model discovery serializes the `{id}` object.
+- **Antigravity OAuth**: refresh omits `scope` so the original grant's scopes are preserved, and `invalid_scope` surfaces as a reconnect-required 401 instead of being retried.
+- **Antigravity fingerprints**: drop the DeepSeek Harness runtime-context sentence Antigravity refuses verbatim (`The browser provides no implicit DOM, route, or screenshot context.`), and replace Claude Code's identity line instead of only stripping its billing header.
+- **Proxy enforcement**: strict proxies are checked before adapter selection and DNS; a proxied Antigravity request never falls back to a direct undici fetch; the wreq transport cache is keyed by the proxy URL's SHA-256; Antigravity quota calls honor the account's strict proxy.
+- **CLI/release**: `9router --help`/`--version` skip runtime setup, release verification publishes checksum-addressed tray assets, and CI validates pull requests with frozen installs and CLI tests.
+
+## Tests
+- New `tests/unit/antigravity-prompt-rewrites.test.js` (30 cases) and `tests/unit/antigravity-proxy-isolation.test.js`; extended Antigravity live-catalog, retry-hook, UA-parity, on-demand, search-body-timeout and strict-proxy coverage.
+
 # v0.5.127 (2026-11-29)
 
 ## Features
