@@ -1,3 +1,19 @@
+# v0.5.127 (2026-11-29)
+
+## Features
+- **Antigravity provider identity switched to the Zed ACP agent**: the provider now sends Google's Zed Antigravity ACP wire (`antigravity/acp/1.5.2 ... host_path=zed/1.30.2; proxy_client=antigravity/sdk`) instead of the desktop Hub identity. Python-urllib header order, `Accept-Encoding: identity`, `Connection: close`, `json.dumps` body formatting, the clean `{project, model, request}` envelope (no `userAgent`/`requestId`/`requestType`), the 65535 output cap, the consumer endpoint split and the three ACP OAuth scopes are captured from the real agent; the TLS ClientHello is reproduced through wreq-js/BoringSSL and asserted field by field in new wire and ClientHello parity tests.
+- **Antigravity live catalog and quota**: the provider discovers its model catalog from `fetchAvailableModels`, unions it across accounts with per-account allow rules, shows weekly quota and subscription info in the dashboard, and refreshes managed OAuth credentials ahead of expiry. Image, search and combo routing use the same catalog.
+- **Antigravity MITM parity**: intercepted desktop traffic keeps the Hub language-server identity (`antigravity/hub/2.35.2 ... cl=...`, six Go headers) with HTTP/1.1 upstream forwarding, while the provider no longer imports the Hub identity module.
+- **Responses to Anthropic direct routing**: completes the v0.5.126 implementation with the Claude direct route, thinking placeholders and reasoning summaries, provider capability resolution and the related thinking-level tests.
+
+## Changes
+- OAuth: Antigravity requests only `cloud-platform`, `userinfo.email` and `aicode`; refresh and code exchange use the google-auth/requests wire shape (`python-requests/2.34.2`, `x-goog-api-client: gl-python/3.14.8 auth/2.62.1 cred-type/u`, `scope` in the refresh form) and userinfo moves to the v3 endpoint. Existing connections keep working with their current tokens; full scope parity needs one fresh login.
+- Removed the dead Hub tool-cloaking code and the fabricated IDE `requestId` builder; Gemini CLI envelopes keep their own markers.
+- Tests: new `tests/fixtures/antigravity-acp` capture, rewritten Antigravity UA/wire/envelope tests, a ClientHello capture test, and refreshed provider baselines.
+
+## Notes
+- Content-level parity is partial: the ACP agent's full system prompt and tool catalog are not reproduced. See docs/antigravity-client-fingerprint.md (local, gitignored) for the captured values and the residual list.
+
 # v0.5.126 (2026-11-27)
 
 ## Features
