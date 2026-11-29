@@ -1,6 +1,7 @@
 ## What's new in this fork
 
-- **Use Anthropic models from OpenAI Responses clients.** Send `POST /v1/responses` requests to a model served through Anthropic Messages and receive Responses JSON or streaming events. The direct translator supports images, PDFs, parallel and custom tools, and explicit conversation history. Native structured output and hosted web search with citations are available on supported routes.
+- **Antigravity now identifies as the Zed Antigravity ACP agent.** The provider sends the ACP wire, consumer OAuth scopes and captured TLS fingerprint instead of the desktop Hub identity. The dashboard shows each account's live model catalog, quota windows and subscription plan; image generation, web search and combos resolve from the same catalog; and managed OAuth tokens refresh before expiry. OAuth renewal keeps the scopes from the original grant. If Google rejects a grant, reconnect the account.
+- **Use Anthropic models from OpenAI Responses clients.** Send `POST /v1/responses` requests to a Claude model on the Anthropic API, Claude OAuth, Bedrock, DeepSeek's Anthropic endpoint or an Anthropic-compatible gateway, and receive Responses JSON or streaming events. The direct translator preserves images, PDFs, parallel and custom tools, explicit conversation history and reasoning summaries; native structured output and hosted web search with citations are available on supported routes.
 - **Organize combos into groups.** Assign combos to named groups, filter them in the dashboard, and grant an API key access to a group. Key permissions follow current group membership.
 - **Route by thinking level.** Give a combo a separate model order for each thinking level. For example, `MyCombo(high)` tries the high-effort models first, then falls back to the combo's default model list.
 
@@ -549,7 +550,7 @@ a third party under a provider named "Self-hosted".
 | 🐴 **Ponytail** ([Ponytail](https://github.com/DietrichGebert/ponytail))          | Inject "lazy senior dev" prompt → LLM writes minimal, YAGNI-first code (Lite/Full/Ultra) | **Fewer output tokens, less refactoring**         |
 | 🎯 **Smart 3-Tier Fallback**                                                      | Auto-route: Subscription → Cheap → Free                                                  | Never stop coding, zero downtime                  |
 | 📊 **Real-Time Quota Tracking**                                                   | Live token count + reset countdown                                                       | Maximize subscription value                       |
-| 🔄 **Format Translation**                                                         | OpenAI ↔ Claude ↔ Gemini ↔ Cursor ↔ Kiro ↔ Vertex                                        | Works with any CLI tool                           |
+| 🔄 **Format Translation**                                                         | OpenAI ↔ Claude ↔ Gemini ↔ Cursor ↔ Kiro ↔ Vertex ↔ Antigravity ↔ OpenAI Responses       | Works with any CLI tool                           |
 | 👥 **Multi-Account Support**                                                      | Multiple accounts per provider                                                           | Load balancing + redundancy                       |
 | 🔄 **Auto Token Refresh**                                                         | OAuth tokens refresh automatically                                                       | No manual re-login needed                         |
 | 🎨 **Custom Combos**                                                              | Create unlimited model combinations                                                      | Tailor fallback to your needs                     |
@@ -647,6 +648,7 @@ Combo: "my-coding-stack"
 Seamless translation between formats:
 
 - **OpenAI** ↔ **Claude** ↔ **Gemini** ↔ **Cursor** ↔ **Kiro** ↔ **Vertex** ↔ **Antigravity** ↔ **Ollama** ↔ **OpenAI Responses**
+- **OpenAI Responses → Anthropic Messages** runs as a direct route for Claude models on the Anthropic API, Claude OAuth, Bedrock, DeepSeek's Anthropic endpoint and Anthropic-compatible gateways. Images, PDFs, tools, explicit history and reasoning summaries survive the round trip, and both JSON and SSE replies stay in Responses format.
 - Your CLI tool sends OpenAI format → 9Router translates → Provider receives native format
 - Works with any tool that supports custom OpenAI endpoints
 
@@ -667,6 +669,9 @@ Seamless translation between formats:
 - Create unlimited model combinations
 - Mix subscription, cheap, and free tiers
 - Name your combos for easy access
+- Group combos and filter the Combos page by group
+- Map thinking levels to separate model orders: `MyCombo(high)` tries that level's models first, then falls back to the base list
+- Grant an API key access to a group so it can call every combo in that group, while member models stay reachable only through those combos
 - Share combos across devices with Cloud Sync
 
 ### 📝 Request Logging
@@ -1018,6 +1023,25 @@ Models:
   cu/claude-4.5-sonnet-thinking
   cu/gpt-5.3-codex
 ```
+
+### Antigravity (Google)
+
+```bash
+Dashboard → Providers → Connect Antigravity
+→ Google OAuth login
+→ Live model catalog on the provider page, weekly quota + plan in Quota Tracker
+
+Models (from the account's live catalog; bare ids default to medium):
+  ag/gemini-4-hydrogen      (-low / -medium / -high / -xhigh)
+  ag/gemini-4-carbon        (-low / -medium / -high)
+  ag/gemini-4-argon         (-low / -medium / -high)
+  ag/gemini-4-neon          (-low / -medium / -high / -xhigh)
+  ag/claude-opus-5-5        (-low / -medium / -high / -max)
+  ag/claude-sonnet-5-5      (-low / -medium / -high / -max)
+  ag/gemini-3.1-flash-image (image generation)
+```
+
+**Pro Tip:** The dashboard lists every model the connected account is allowed to use, so new Gemini and Claude tiers appear without upgrading 9Router. If Google rejects the existing OAuth grant, reconnect the account. Google documents supported editor and third-party access options in its [Antigravity FAQ](https://antigravity.google/docs/faq).
 
 </details>
 
@@ -1406,6 +1430,18 @@ Notes:
 - `cu/gpt-5.3-codex`
 - `cu/kimi-k2.5`
 
+**Antigravity (`ag/`)** - Google OAuth, live catalog:
+
+- `ag/gemini-4-hydrogen` (`-low` / `-medium` / `-high` / `-xhigh`)
+- `ag/gemini-4-carbon` (`-low` / `-medium` / `-high`)
+- `ag/gemini-4-argon` (`-low` / `-medium` / `-high`)
+- `ag/gemini-4-neon` (`-low` / `-medium` / `-high` / `-xhigh`)
+- `ag/claude-opus-5-5` (`-low` / `-medium` / `-high` / `-max`)
+- `ag/claude-sonnet-5-5` (`-low` / `-medium` / `-high` / `-max`)
+- `ag/gemini-3.1-flash-image` (image generation)
+
+Bare ids default to `medium`. The bundled fallback also covers Gemini 3.8 / 3.7 / 3.6 Flash, Gemini 3.1 Pro, Gemini 2.5 and GPT-OSS 120B; the connected account's live catalog is authoritative.
+
 **GLM (`glm/`)** - $0.6/1M:
 
 - `glm/glm-5.1`
@@ -1511,6 +1547,22 @@ Content-Type: application/json
   "messages": [
     {"role": "user", "content": "Write a function to..."}
   ],
+  "stream": true
+}
+```
+
+### Responses
+
+`POST /v1/responses` accepts OpenAI Responses payloads (`input`, `instructions`, built-in and custom tools) and answers in the same shape, as JSON or SSE. Models route normally, including Claude models served through Anthropic Messages — the Anthropic API, Claude OAuth, Bedrock, DeepSeek's Anthropic endpoint and Anthropic-compatible gateways. Images, PDFs, tool calls, explicit history and reasoning summaries are preserved.
+
+```bash
+POST http://localhost:20128/v1/responses
+Authorization: Bearer your-api-key
+Content-Type: application/json
+
+{
+  "model": "cc/claude-sonnet-4-6",
+  "input": "Write a function to...",
   "stream": true
 }
 ```
