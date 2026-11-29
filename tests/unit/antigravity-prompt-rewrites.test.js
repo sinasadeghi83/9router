@@ -51,6 +51,13 @@ describe("applyAntigravityPromptRewrites", () => {
     expect(out).toContain("Current mode: auto.");
   });
 
+  it("drops the DeepSeek Harness runtime-context fingerprint line", () => {
+    const line = "The browser provides no implicit DOM, route, or screenshot context.";
+    const out = applyAntigravityPromptRewrites(`You are Antigravity, a powerful agentic AI assistant.\n\n${line}\nThe browser provides no implicit camera context.`);
+    expect(out).not.toContain(line);
+    expect(out).toContain("The browser provides no implicit camera context.");
+  });
+
   it("leaves the real ACP opener untouched", () => {
     expect(applyAntigravityPromptRewrites(ANTIGRAVITY_DEFAULT_SYSTEM)).toBe(ANTIGRAVITY_DEFAULT_SYSTEM);
   });
