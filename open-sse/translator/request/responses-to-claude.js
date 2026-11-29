@@ -5,6 +5,7 @@ import { adjustMaxTokens } from "../formats/maxTokens.js";
 import { parseDataUri } from "../concerns/image.js";
 import { stripAnthropicBillingHeader } from "../concerns/message.js";
 import { stripUnsupportedModalities } from "../concerns/modality.js";
+import { LEVEL_TO_BUDGET } from "../concerns/thinking.js";
 import { DEFAULT_MAX_TOKENS } from "../../config/runtimeConfig.js";
 import { getCapabilitiesForModel, getClaudeResponsesCapabilities } from "../../providers/capabilities.js";
 import { ROLE, CLAUDE_BLOCK, RESPONSES_ITEM } from "../schema/index.js";
@@ -146,6 +147,9 @@ function buildMessages(items, system) {
         break;
       }
       case RESPONSES_ITEM.REASONING:
+        // Responses summaries and opaque encrypted content cannot reconstruct
+        // an unchanged, signed Anthropic thinking block.
+        break;
       case RESPONSES_ITEM.WEB_SEARCH_CALL:
       case RESPONSES_ITEM.ADDITIONAL_TOOLS:
         break;
@@ -246,7 +250,7 @@ function chooseTools(choice, parallel, tools) {
   return toolChoice;
 }
 
-export function responsesToClaudeRequest(model, body, stream, _credentials, { provider, stripList = [] } = {}) {
+export function responsesToClaudeRequest(model, body, stream, credentials, { provider, stripList = [], responsesCapabilities } = {}) {
   for (const field of ["previous_response_id", "conversation", "prompt", "context_management"]) {
     if (body[field] != null) invalid(field, "unsupported on this stateless route; send explicit input history");
   }
@@ -265,7 +269,7 @@ export function responsesToClaudeRequest(model, body, stream, _credentials, { pr
   if (instructions) system.push(textBlock(instructions));
   const messages = buildMessages(items, system);
   const caps = getCapabilitiesForModel(provider, model);
-  const features = getClaudeResponsesCapabilities(provider, model);
+  const features = responsesCapabilities ?? getClaudeResponsesCapabilities(provider, model, credentials);
   const customToolNames = new Set();
   let tools = buildTools(body, items, features, customToolNames);
   let choice = body.tool_choice;
@@ -312,23 +316,32 @@ export function responsesToClaudeRequest(model, body, stream, _credentials, { pr
   return result;
 }
 
-export function validateResponsesToClaudeThinking(result, body, model, provider) {
+export function reconcileResponsesToClaudeThinking(result, body, model, provider, { native, requiresThinkingHistory }) {
   const caps = getCapabilitiesForModel(provider, model);
-  const { native } = getClaudeResponsesCapabilities(provider, model);
-  const manual = result.thinking?.type === "enabled";
+  const continuingTools = result.messages.at(-1)?.content.some(block => block.type === CLAUDE_BLOCK.TOOL_RESULT);
+  if (continuingTools && (requiresThinkingHistory || (native && result.thinking?.type === "enabled"))) {
+    // This stateless route lacks the original provider thinking blocks needed
+    // to continue the tool turn. Keep the call and result IDs and disable thinking.
+    result.thinking = { type: "disabled" };
+    delete result.reasoning_effort;
+    if (result.output_config) {
+      delete result.output_config.effort;
+      if (!Object.keys(result.output_config).length) delete result.output_config;
+    }
+  }
+  const manual = native && result.thinking?.type === "enabled";
   if ((result.tool_choice?.type === "any" || result.tool_choice?.type === "tool") &&
-      (caps.forcedToolChoice === false || (native && manual))) {
+      (caps.forcedToolChoice === false || manual)) {
     invalid("tool_choice", "forced tool choice is unsupported with this model or thinking setting");
   }
-  if (!native || !manual) return;
-  if (result.messages.at(-1)?.content.some(block => block.type === CLAUDE_BLOCK.TOOL_RESULT)) {
-    invalid("reasoning.effort", "manual thinking cannot resume a tool turn without Anthropic thinking blocks");
-  }
+  if (!manual) return;
+  const minBudget = LEVEL_TO_BUDGET.low;
+  const budget = Math.max(minBudget, result.thinking.budget_tokens ?? LEVEL_TO_BUDGET.medium);
   if (body.max_output_tokens != null) {
     const limit = Math.min(body.max_output_tokens, caps.maxOutput || DEFAULT_MAX_TOKENS);
-    if (limit <= 1024) invalid("max_output_tokens", "manual thinking needs more than 1024 output tokens");
-    result.thinking.budget_tokens = Math.min(result.thinking.budget_tokens, limit - 1);
-  }
+    if (limit <= minBudget) invalid("max_output_tokens", `manual thinking needs more than ${minBudget} output tokens`);
+    result.thinking.budget_tokens = Math.min(budget, limit - 1);
+  } else result.thinking.budget_tokens = budget;
 }
 
 register(FORMATS.OPENAI_RESPONSES, FORMATS.CLAUDE, responsesToClaudeRequest, null);

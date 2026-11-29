@@ -53,9 +53,9 @@ describe("Responses API clients", () => {
     expect(selectAnthropicBeta(MODEL, out)).not.toContain(REDACT);
   });
 
-  it("effort without summary keeps thinking text redacted, as OpenAI would", () => {
+  it("effort without summary explicitly requests omitted thinking display", () => {
     const out = toClaude(FORMATS.OPENAI_RESPONSES, responses({ reasoning: { effort: "high" } }));
-    expect(out.thinking?.display).toBeUndefined();
+    expect(out.thinking.display).toBe("omitted");
     expect(selectAnthropicBeta(MODEL, out)).toContain(REDACT);
   });
 });

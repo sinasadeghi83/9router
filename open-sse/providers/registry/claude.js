@@ -1,4 +1,4 @@
-import { CLAUDE_CLI_VERSION } from "../shared.js";
+import { ANTHROPIC_CLAUDE_RESPONSES, CLAUDE_CLI_VERSION } from "../shared.js";
 
 export default {
   id: "claude",
@@ -39,6 +39,7 @@ export default {
     },
     quirks: {
       cloakToolsOnOAuth: true,
+      claudeResponses: ANTHROPIC_CLAUDE_RESPONSES,
     },
     auth: {
       apiKey: {

@@ -36,6 +36,8 @@ export default {
     // Anthropic models on Bedrock accept the Anthropic Messages body verbatim, so the existing
     // claude translators are reused rather than adding a Bedrock-specific pair.
     format: "claude",
+    // InvokeModel supports native Claude schemas and strict tools on supported models.
+    quirks: { claudeResponses: { native: true, structuredOutputs: true } },
     // SigV4 is computed per request from the resolved credentials; there is no static header.
     auth: { header: "aws-sigv4", scheme: "raw" },
     // Deliberately NOT forceStream. Bedrock has a real non-streaming endpoint (/invoke) that

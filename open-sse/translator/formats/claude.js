@@ -7,7 +7,7 @@ import { resolveSessionId } from "../../utils/sessionManager.js";
 import { isValidClaudeSignature } from "../../utils/claudeSignature.js";
 import { PROVIDERS } from "../../providers/index.js";
 import { getCapabilitiesForModel, getClaudeResponsesCapabilities } from "../../providers/capabilities.js";
-import { isDeepSeekModel } from "../../providers/models/helpers.js";
+import { isAnthropicCompatible } from "../../providers/shared.js";
 import { DEFAULT_MAX_TOKENS } from "../../config/runtimeConfig.js";
 
 const CACHE_CONTROL_5M = { type: "ephemeral" };
@@ -179,10 +179,10 @@ function isAdaptiveThinkingUnsupported(model = "") {
 }
 
 function handlesThinkingBlocks(provider) {
-  return provider === "claude" || provider?.startsWith("anthropic-compatible") || provider === "deepseek";
+  return provider === "claude" || isAnthropicCompatible(provider);
 }
 
-function buildThinkingPlaceholder(provider, unsigned = false) {
+function buildThinkingPlaceholder(unsigned = false) {
   const block = {
     type: CLAUDE_BLOCK.THINKING,
     thinking: ".",
@@ -192,7 +192,7 @@ function buildThinkingPlaceholder(provider, unsigned = false) {
   // thinking mode, but it does not need Anthropic's signed-thinking fallback.
   // The same applies to DeepSeek models served through other providers'
   // Claude transports (opencode-go /messages).
-  if (provider !== "deepseek" && !unsigned) {
+  if (!unsigned) {
     block.signature = DEFAULT_THINKING_CLAUDE_SIGNATURE;
   }
 
@@ -303,7 +303,7 @@ export function normalizeClaudePassthrough(body, model = "") {
       }
       msg.content = kept;
       if (thinkingEnabled && !hasKeptThinking && hasToolUse) {
-        msg.content.unshift(buildThinkingPlaceholder("claude"));
+        msg.content.unshift(buildThinkingPlaceholder());
       }
     }
   }
@@ -492,7 +492,10 @@ export function hoistToolResultImages(body) {
   return touched ? { ...body, messages } : body;
 }
 
-export function prepareClaudeRequest(body, provider = null, apiKey = null, connectionId = null, rawHeaders = null, sessionId = null, { explicitResponsesHistory = false } = {}) {
+export function prepareClaudeRequest(body, provider = null, apiKey = null, connectionId = null, rawHeaders = null, sessionId = null, {
+  explicitResponsesHistory = false,
+  responsesCapabilities = explicitResponsesHistory ? getClaudeResponsesCapabilities(provider, body.model) : null,
+} = {}) {
   // quirk: MiniMax's Claude-compatible endpoint rejects Anthropic's output_config (400 invalid params)
   if (PROVIDERS[provider]?.quirks?.dropOutputConfig) {
     delete body.output_config;
@@ -503,7 +506,7 @@ export function prepareClaudeRequest(body, provider = null, apiKey = null, conne
   // answer 400 "context_management: Extra inputs are not permitted". Same-format
   // claude→claude requests skip body rebuilding in the translator, so the field
   // rides through to every non-Anthropic provider on the Claude transport.
-  const isAnthropicServing = provider === "claude" || provider?.startsWith?.("anthropic-compatible-");
+  const isAnthropicServing = provider === "claude" || isAnthropicCompatible(provider);
   if (!isAnthropicServing) {
     delete body.context_management;
   }
@@ -597,9 +600,7 @@ export function prepareClaudeRequest(body, provider = null, apiKey = null, conne
     // They carry the same thinking pass-back constraint as the official
     // DeepSeek provider (verified live 2026-08-15, PR #3332 discussion), so
     // they get the identical keep/placeholder handling below.
-    const deepSeekServed =
-      provider === "deepseek" ||
-      (provider === "opencode-go" && isDeepSeekModel(body?.model));
+    const deepSeekServed = !explicitResponsesHistory && getClaudeResponsesCapabilities(provider, body.model).requiresThinkingHistory;
     const thinkingEnabled = lastMessageIsUser && (
       body.thinking?.type === "enabled" ||
       (deepSeekServed && body.thinking?.type === "adaptive")
@@ -625,7 +626,7 @@ export function prepareClaudeRequest(body, provider = null, apiKey = null, conne
         }
 
         // Handle thinking blocks for Anthropic-compatible endpoints.
-        if (handlesThinkingBlocks(provider) || deepSeekServed) {
+        if (!explicitResponsesHistory && (handlesThinkingBlocks(provider) || deepSeekServed)) {
           let hasToolUse = false;
           let hasKeptThinking = false;
 
@@ -663,8 +664,8 @@ export function prepareClaudeRequest(body, provider = null, apiKey = null, conne
           msg.content = kept;
 
           // Add thinking block if thinking enabled + has tool_use but no thinking
-          if (thinkingEnabled && !hasKeptThinking && hasToolUse && (!explicitResponsesHistory || deepSeekServed)) {
-            msg.content.unshift(buildThinkingPlaceholder(provider, deepSeekServed));
+          if (thinkingEnabled && !hasKeptThinking && hasToolUse) {
+            msg.content.unshift(buildThinkingPlaceholder(deepSeekServed));
           }
         }
       }
@@ -682,15 +683,15 @@ export function prepareClaudeRequest(body, provider = null, apiKey = null, conne
       // keep the prior behaviour of dropping every non-function tool, which is
       // correct for OpenAI-compatible targets reached through this Claude-format
       // pass (their tools get normalized below to function-style).
-      const webSearch = explicitResponsesHistory && getClaudeResponsesCapabilities(provider, body.model).webSearch;
-      const supportedTypes = webSearch ? [webSearch] : PROVIDERS[provider]?.quirks?.claudeSupportedToolTypes;
+      const webSearch = responsesCapabilities?.webSearch;
+      const configuredTypes = PROVIDERS[provider]?.quirks?.claudeSupportedToolTypes;
+      const supportedTypes = webSearch ? [...(configuredTypes ?? []), webSearch] : configuredTypes;
       const hasWhitelist = Array.isArray(supportedTypes);
       body.tools = body.tools
         .filter(tool => {
           const t = tool?.type;
           if (!t || t === "function") return true;
-          if (hasWhitelist) return supportedTypes.includes(t);
-          return false;
+          return hasWhitelist && supportedTypes.includes(t);
         })
         .map(tool => {
           if (tool.function) {
@@ -728,11 +729,10 @@ export function prepareClaudeRequest(body, provider = null, apiKey = null, conne
     }
   }
 
-  // Anthropic itself reads images inside tool_result; other Anthropic-compatible
-  // endpoints (OpenCode Go, Kimi, DeepSeek, GLM, MiniMax) accept image blocks
-  // only as user content and silently drop them inside a tool result. Move a
-  // tool's screenshot out of the result and into the same user turn.
-  if (provider !== "claude" && !(explicitResponsesHistory && provider === "anthropic") && !provider?.startsWith("anthropic-compatible")) {
+  // Preserve nested images on native Claude routes. Hoist tool screenshots
+  // for Messages-compatible engines that expect images as user content.
+  const keepsToolResultImages = explicitResponsesHistory ? responsesCapabilities.native : isAnthropicServing;
+  if (!keepsToolResultImages) {
     body = hoistToolResultImages(body);
   }
 
@@ -741,7 +741,7 @@ export function prepareClaudeRequest(body, provider = null, apiKey = null, conne
 
   // Apply cloaking for OAuth tokens (billing header + fake user ID)
   // session_id in user_id must match X-Claude-Code-Session-Id for fingerprint consistency
-  if ((provider === "claude" || provider?.startsWith("anthropic-compatible")) && apiKey) {
+  if (isAnthropicServing && apiKey) {
     const sid = sessionId || resolveSessionId({ headers: rawHeaders, body, connectionId, scope: "claude" });
     body = applyCloaking(body, apiKey, sid);
   }

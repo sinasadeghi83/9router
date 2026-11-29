@@ -5,6 +5,7 @@
 import { getCapabilitiesForModel } from "../../providers/capabilities.js";
 import { getThinkingLevels } from "../../providers/thinkingLevels.js";
 import { PROVIDERS } from "../../providers/index.js";
+import { wantsResponsesReasoningSummary } from "../formats/responsesApi.js";
 import { LEVEL_TO_BUDGET, budgetToLevel, effortToBudget, effortToThinkingLevel } from "./thinking.js";
 
 // Map a target wire-format to its native thinking format (when capability has none).
@@ -113,11 +114,19 @@ export function captureThinking(body) {
   return display ? { ...cfg, display } : cfg;
 }
 
+export function captureResponsesThinking(body, thinkingDisplay) {
+  const summarize = wantsResponsesReasoningSummary(body);
+  const cfg = extractThinking(body) ?? (summarize ? { mode: "auto" } : null);
+  if (!cfg || cfg.mode === "none") return cfg;
+  if (summarize) return { ...cfg, display: "summarized" };
+  // Omitted display still lets Claude reason at the requested effort.
+  return thinkingDisplay ? { ...cfg, display: "omitted" } : cfg;
+}
+
 function openAIThinkingDisplay(body) {
   // Responses API: reasoning.summary is the explicit request for reasoning text.
   if (body.reasoning && typeof body.reasoning === "object") {
-    const summary = body.reasoning.summary;
-    return typeof summary === "string" && summary && summary !== "none" ? "summarized" : undefined;
+    return wantsResponsesReasoningSummary(body) ? "summarized" : undefined;
   }
   // Chat Completions has no summary knob. A client setting reasoning_effort is
   // asking for reasoning, and reasoning_content is how it would receive it.

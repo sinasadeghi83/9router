@@ -1,5 +1,6 @@
 import { register } from "../index.js";
 import { FORMATS } from "../formats.js";
+import { wantsResponsesReasoningSummary } from "../formats/responsesApi.js";
 import { CLAUDE_BLOCK, CLAUDE_EVENT, CLAUDE_DELTA, CLAUDE_STOP, RESPONSES_EVENT, RESPONSES_INCOMPLETE_REASON, RESPONSES_ITEM, ROLE } from "../schema/index.js";
 
 const { TEXT, THINKING, TOOL_USE, SERVER_TOOL_USE, WEB_SEARCH_TOOL_RESULT } = CLAUDE_BLOCK;
@@ -11,7 +12,7 @@ export function createClaudeResponsesState(body, model, toolNameMap, customToolN
     model,
     toolNameMap,
     customToolNames: new Set(customToolNames || []),
-    reasoningSummary: !!body?.reasoning?.summary && body.reasoning.summary !== "none",
+    reasoningSummary: wantsResponsesReasoningSummary(body),
     includeSearchSources: Array.isArray(body?.include) && body.include.includes("web_search_call.action.sources"),
     sequence: 0,
     blocks: new Map(),

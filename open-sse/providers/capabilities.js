@@ -37,6 +37,9 @@
 
 import { matchPattern } from "./pricing.js";
 import { looksLikeVisionModel } from "./visionPatterns.js";
+import { PROVIDERS } from "./index.js";
+import { ANTHROPIC_CLAUDE_RESPONSES, isAnthropicCompatible, isOfficialAnthropicBaseUrl } from "./shared.js";
+import { FORMATS } from "../translator/formats.js";
 
 /**
  * Safe floor — every resolved result is merged over this so consumers
@@ -902,25 +905,45 @@ function isCommandCodeTextOnly(model) {
   }
   return false;
 }
-// Native features require both a known Anthropic route and a supported model.
-export function getClaudeResponsesCapabilities(provider, model) {
-  if (provider !== "anthropic" && provider !== "claude") return {};
-  const id = model?.split("/").at(-1)?.replace(/\([^()]*\)$/, "");
+function baseModelId(model) {
+  // Bedrock profiles wrap canonical Anthropic model IDs.
+  return model.split("/").at(-1).replace(/^(?:[a-z]+\.)?anthropic\.(claude-.*?)(?:-v\d+:\d+)?$/, "$1");
+}
+
+const COMPAT_CLAUDE_RESPONSES = { nativeForClaudeModels: true };
+
+export function getClaudeResponsesCapabilities(provider, model, credentials = null) {
+  const config = PROVIDERS[provider];
+  const transport = credentials?.runtimeTransport ?? config?.transports?.find(entry => entry.format === FORMATS.CLAUDE) ?? config;
+  let features = transport?.format === FORMATS.CLAUDE
+    ? transport.quirks?.claudeResponses ?? config?.quirks?.claudeResponses : undefined;
+  if (isAnthropicCompatible(provider)) {
+    // Custom gateways can serve Claude models without implementing hosted tools or strict schemas.
+    features = isOfficialAnthropicBaseUrl(credentials?.providerSpecificData?.baseUrl)
+      ? ANTHROPIC_CLAUDE_RESPONSES : COMPAT_CLAUDE_RESPONSES;
+  }
+  if (!features) return {};
+
+  const id = baseModelId(model ?? "").replace(/\([^()]*\)\s*$/, "").trim();
   const version = /^claude-(?:haiku|sonnet|opus|fable|mythos)-(\d+)(?:[-.](\d{1,2}))?(?:-|$)/.exec(id);
   const major = Number(version?.[1]);
   const minor = Number(version?.[2]);
+  const native = features.native || (features.nativeForClaudeModels && id.startsWith("claude-")) || false;
   return {
-    native: true,
-    structuredOutputs: major >= 5 || (major === 4 && minor >= 5),
-    webSearch: (major >= 4 || /^claude-3(?:[-.]5-haiku|[-.]7-sonnet)(?:-|$)/.test(id)) ? "web_search_20250305" : undefined,
+    native,
+    structuredOutputs: !!features.structuredOutputs && (major >= 5 || (major === 4 && minor >= 5)),
+    webSearch: major >= 4 || /^claude-3(?:[-.]5-haiku|[-.]7-sonnet)(?:-|$)/.test(id) ? features.webSearch : undefined,
+    thinkingDisplay: native && major >= 4,
+    requiresThinkingHistory: typeof features.requiresThinkingHistory === "function"
+      ? features.requiresThinkingHistory(model) : !!features.requiresThinkingHistory,
   };
 }
 
 export function getCapabilitiesForModel(provider, model) {
   if (!model) return { ...DEFAULT_CAPABILITIES };
 
-  // Canonical exact lookup strips vendor prefix: "anthropic/claude-opus-4.7" -> "claude-opus-4.7".
-  const baseModel = model.includes("/") ? model.split("/").pop() : model;
+  // Canonical exact lookup strips vendor prefixes and Bedrock profile wrappers.
+  const baseModel = baseModelId(model);
 
   // CommandCode wire is /alpha/generate for every model. Family patterns
   // (deepseek-v4 → thinkingFormat:deepseek, vision:false) must not win here.

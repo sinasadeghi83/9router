@@ -1,5 +1,10 @@
 import { ROLE, OPENAI_BLOCK, RESPONSES_ITEM } from "../schema/index.js";
 
+export function wantsResponsesReasoningSummary(body) {
+  const summary = body?.reasoning?.summary;
+  return typeof summary === "string" && summary !== "" && summary !== "none";
+}
+
 /**
  * Normalize Responses API input to array format.
  * Accepts string or array, returns array of message items.

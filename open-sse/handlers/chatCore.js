@@ -37,13 +37,14 @@ import { prefetchRemoteImages } from "../translator/concerns/prefetch.js";
 import { defaultClaudeToolType, shouldDefaultClaudeToolType } from "../translator/concerns/toolCall.js";
 import { resolveSessionId } from "../utils/sessionManager.js";
 
-/**
- * Core chat handler - shared between SSE and Worker
- * @param {object} options.body - Request body
- * @param {object} options.modelInfo - { provider, model }
- * @param {object} options.credentials - Provider credentials
- * @param {string} options.sourceFormatOverride - Override detected source format (e.g. "openai-responses")
- */
+export function withProviderThinking(body, providerThinking) {
+  const mode = providerThinking?.mode;
+  if (!mode || mode === "auto" || extractThinking(body)) return body;
+  if (mode === "on") return { ...body, thinking: { type: "enabled", budget_tokens: 10000 } };
+  if (mode === "off") return { ...body, thinking: { type: "disabled" } };
+  return { ...body, reasoning_effort: mode };
+}
+
 /**
  * Remove translator-internal continuity fields from the outbound upstream
  * body. The Responses→Chat request translator stashes reasoning
@@ -64,6 +65,13 @@ export function stripContinuityFields(body) {
   return body;
 }
 
+/**
+ * Core chat handler - shared between SSE and Worker
+ * @param {object} options.body - Request body
+ * @param {object} options.modelInfo - { provider, model }
+ * @param {object} options.credentials - Provider credentials
+ * @param {string} options.sourceFormatOverride - Override detected source format (e.g. "openai-responses")
+ */
 export async function handleChatCore({ body, modelInfo, credentials, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomTimeoutMs, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, customPromptEnabled, customPrompt, reaAllowEnabled, pxpipeEnabled, pxpipeMinChars, pxpipeTimeoutMs, pxpipeTransform, onPxpipeEvent, sourceFormatOverride, providerThinking, providerOverrides }) {
   const { provider, model } = modelInfo;
   const requestStartTime = Date.now();
@@ -116,21 +124,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   const stripList = getModelStrip(alias, model);
   const directResponsesRequest = sourceFormat === FORMATS.OPENAI_RESPONSES && targetFormat === FORMATS.CLAUDE;
 
-  // Inject provider-level thinking config override (only if client hasn't set
-  // any thinking intent in ANY shape: output_config.effort, reasoning_effort,
-  // reasoning.effort, thinking, thinkingConfig, enable_thinking).
-  // on → extended type (body.thinking), off → disabled, none/low/medium/high → effort type.
-  if (providerThinking?.mode && providerThinking.mode !== "auto" && !extractThinking(body)) {
-    const mode = providerThinking.mode;
-    if (mode === "on") {
-      console.log("Injecting provider-level thinking config override: on");
-      body = { ...body, thinking: { type: "enabled", budget_tokens: 10000 } };
-    } else if (mode === "off") {
-      body = { ...body, thinking: { type: "disabled" } };
-    } else {
-      body = { ...body, reasoning_effort: mode };
-    }
-  }
+  body = withProviderThinking(body, providerThinking);
 
   const upstreamModel = getModelUpstreamId(alias, model, body);
 
@@ -484,7 +478,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   }
 
   // Handle 401/403 - try token refresh (skip for noAuth providers)
-  if (!executor.noAuth && (providerResponse.status === HTTP_STATUS.UNAUTHORIZED || providerResponse.status === HTTP_STATUS.FORBIDDEN)) {
+  if (!credentials?.managedAntigravityOAuth && !executor.noAuth && (providerResponse.status === HTTP_STATUS.UNAUTHORIZED || providerResponse.status === HTTP_STATUS.FORBIDDEN)) {
     try {
       // Mutate credentials after each successful refresh: rotating refresh_token
       // providers (xAI/grok-cli) issue a new RT on every refresh; without this,

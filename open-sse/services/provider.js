@@ -1,5 +1,5 @@
 import { PROVIDERS } from "../config/providers.js";
-import { OPENAI_COMPAT_BASE, ANTHROPIC_COMPAT_BASE } from "../providers/shared.js";
+import { OPENAI_COMPAT_BASE, ANTHROPIC_COMPAT_BASE, isAnthropicCompatible } from "../providers/shared.js";
 import { extractThinking } from "../translator/concerns/thinkingUnified.js";
 import { ROLE } from "../translator/schema/roles.js";
 
@@ -8,17 +8,12 @@ const OPENAI_COMPATIBLE_DEFAULTS = {
   baseUrl: OPENAI_COMPAT_BASE,
 };
 
-const ANTHROPIC_COMPATIBLE_PREFIX = "anthropic-compatible-";
 const ANTHROPIC_COMPATIBLE_DEFAULTS = {
   baseUrl: ANTHROPIC_COMPAT_BASE,
 };
 
 function isOpenAICompatible(provider) {
   return typeof provider === "string" && provider.startsWith(OPENAI_COMPATIBLE_PREFIX);
-}
-
-function isAnthropicCompatible(provider) {
-  return typeof provider === "string" && provider.startsWith(ANTHROPIC_COMPATIBLE_PREFIX);
 }
 
 // Resolve the API type (chat vs responses) for an openai-compatible node.

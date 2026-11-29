@@ -61,9 +61,17 @@ vi.mock("open-sse/utils/requestLogger.js", () => ({
 
 import { POST } from "@/app/api/v1/responses/route.js";
 import { PROVIDERS } from "open-sse/config/providers.js";
+import { FORMATS } from "open-sse/translator/formats.js";
+import { translateRequest } from "open-sse/translator/index.js";
 
 const ENDPOINT = "https://api.anthropic.com/v1/messages";
 const MODEL = "claude-sonnet-4-6";
+const MANUAL_MODEL = "claude-sonnet-4-20250514";
+const TOOL_HISTORY = [
+  { role: "user", content: "Look up the item." },
+  { type: "function_call", call_id: "call_lookup", name: "lookup", arguments: "{}" },
+  { type: "function_call_output", call_id: "call_lookup", output: "found" },
+];
 const USAGE = { input_tokens: 9, cache_read_input_tokens: 4, cache_creation_input_tokens: 3, output_tokens: 5 };
 const FUNCTIONS = [
   { type: "function", name: "lookup", parameters: { type: "object", properties: {} } },
@@ -124,9 +132,9 @@ function post(body, headers = {}) {
   }));
 }
 
-function sent() {
+function sent(endpoint = ENDPOINT) {
   const [url, init] = mocks.fetch.mock.calls.at(-1);
-  expect(url).toBe(ENDPOINT);
+  expect(url).toBe(endpoint);
   const result = JSON.parse(init.body);
   expect(result).not.toHaveProperty("input");
   expect(result).not.toHaveProperty("choices");
@@ -249,6 +257,132 @@ describe("/v1/responses → Anthropic Messages", () => {
     });
   });
 
+  it("keeps native features on a compatible connection to Anthropic", async () => {
+    const schema = { type: "object", properties: {}, additionalProperties: false };
+    const response = await post({
+      model: `anthropic-compatible-node/${MODEL}`,
+      tools: [{ type: "web_search" }, { ...FUNCTIONS[0], strict: true }],
+      text: { format: { type: "json_schema", name: "answer", schema, strict: true } },
+    });
+    expect(response.status).toBe(200);
+    expect(sent()).toMatchObject({
+      output_config: { format: { type: "json_schema", schema } },
+      tools: [{ type: "web_search_20250305" }, { name: "lookup", strict: true }],
+    });
+  });
+
+  it.each([
+    [{ tools: [{ type: "web_search" }] }, "tools[0]"],
+    [{ tools: [{ ...FUNCTIONS[0], strict: true }] }, "tools[0].strict"],
+  ])("checks custom gateway capabilities independently of the model name %#", async (body, param) => {
+    mocks.getCredentials.mockResolvedValueOnce({
+      apiKey: "test", connectionId: "test", providerSpecificData: { baseUrl: "https://gateway.example/api.anthropic.com" },
+    });
+    const response = await post({ model: `anthropic-compatible-node/${MODEL}`, ...body });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: { param } });
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  it("uses Bedrock's native schemas and preserves nested tool-result images", () => {
+    const schema = { type: "object", properties: {} };
+    const wire = translateRequest(FORMATS.OPENAI_RESPONSES, FORMATS.CLAUDE, "us.anthropic.claude-sonnet-4-6", {
+      input: [...TOOL_HISTORY.slice(0, 2), {
+        ...TOOL_HISTORY[2],
+        output: [{ type: "input_image", image_url: "data:image/png;base64,AAAA" }],
+      }],
+      tools: [{ ...FUNCTIONS[0], strict: true }],
+      text: { format: { type: "json_schema", name: "answer", schema, strict: true } },
+      reasoning: { effort: "high" },
+    }, false, null, "bedrock");
+    expect(wire).toMatchObject({
+      output_config: { effort: "high", format: { type: "json_schema", schema } },
+      tools: [{ name: "lookup", strict: true }],
+      thinking: { type: "adaptive", display: "omitted" },
+    });
+    expect(wire.messages.at(-1).content).toMatchObject([{ type: "tool_result", content: [{ type: "image" }] }]);
+  });
+
+  it("hoists tool-result images on a compatible gateway serving a non-Claude model", async () => {
+    const baseUrl = "https://gateway.example/v1";
+    mocks.getCredentials.mockResolvedValueOnce({
+      apiKey: "test", connectionId: "test", providerSpecificData: { baseUrl },
+    });
+    const response = await post({
+      model: "anthropic-compatible-node/deepseek-flash",
+      tools: [FUNCTIONS[0]],
+      input: [...TOOL_HISTORY.slice(0, 2), {
+        ...TOOL_HISTORY[2],
+        output: [{ type: "input_image", image_url: "data:image/png;base64,AAAA" }],
+      }],
+    });
+    expect(response.status).toBe(200);
+    expect(sent(`${baseUrl}/messages`).messages.at(-1).content).toMatchObject([
+      { type: "tool_result", tool_use_id: "call_lookup", content: [{ type: "text" }] },
+      { type: "text" },
+      { type: "image" },
+    ]);
+  });
+
+  it.each(["anthropic", "anthropic-compatible-node"])("continues a manual-thinking tool turn on %s", async (provider) => {
+    const response = await post({
+      model: `${provider}/${MANUAL_MODEL}`,
+      reasoning: { effort: "high", summary: "auto" },
+      // A continuation can fit within a cap that would be invalid for manual thinking.
+      max_output_tokens: 500,
+      tools: [FUNCTIONS[0]],
+      tool_choice: "required",
+      input: [TOOL_HISTORY[0], {
+        type: "reasoning", id: "rs_previous", encrypted_content: "opaque",
+        summary: [{ type: "summary_text", text: "Find the item." }],
+      }, ...TOOL_HISTORY.slice(1)],
+    });
+    expect(response.status).toBe(200);
+    const wire = sent();
+    expect(wire).toMatchObject({ thinking: { type: "disabled" }, max_tokens: 500, tool_choice: { type: "any" } });
+    expect(wire.messages[1].content).toMatchObject([{ type: "tool_use", id: "call_lookup" }]);
+    expect(wire.messages[2].content).toMatchObject([{ type: "tool_result", tool_use_id: "call_lookup", content: "found" }]);
+  });
+
+  it("uses a valid manual budget after a completed tool turn with summary-only intent", async () => {
+    const response = await post({
+      model: `anthropic/${MANUAL_MODEL}`,
+      reasoning: { summary: "auto" },
+      max_output_tokens: 2500,
+      tools: [FUNCTIONS[0]],
+      input: [...TOOL_HISTORY, { role: "assistant", content: "Found it." }, { role: "user", content: "Compare it." }],
+    });
+    expect(response.status).toBe(200);
+    expect(sent()).toMatchObject({ max_tokens: 2500, thinking: { type: "enabled", display: "summarized", budget_tokens: 2499 } });
+  });
+
+  it.each(["deepseek", "opencode-go"])("replays DeepSeek history without placeholder thinking on %s Messages transport", (provider) => {
+    const wire = translateRequest(FORMATS.OPENAI_RESPONSES, FORMATS.CLAUDE, "deepseek-v4-pro", {
+      input: TOOL_HISTORY,
+      tools: [FUNCTIONS[0]],
+      reasoning: { effort: "high" },
+    }, false, null, provider);
+    expect(wire.thinking).toEqual({ type: "disabled" });
+    expect(wire).not.toHaveProperty("reasoning_effort");
+    expect(wire).not.toHaveProperty("output_config");
+    expect(wire.messages[1].content).toMatchObject([{ type: "tool_use", id: "call_lookup" }]);
+    expect(wire.messages[2].content).toMatchObject([{ type: "tool_result", tool_use_id: "call_lookup", content: "found" }]);
+  });
+
+  it("keeps OpenCode Go's native Responses transport for DeepSeek", async () => {
+    const reasoning = { effort: "high", summary: "auto" };
+    mocks.fetch.mockImplementationOnce(() => Response.json({ id: "resp_test", object: "response", status: "completed", output: [] }));
+    const response = await post({ model: "opencode-go/deepseek-v4-pro", stream: false, input: TOOL_HISTORY, reasoning });
+    expect(response.status).toBe(200);
+    const [url, init] = mocks.fetch.mock.calls.at(-1);
+    expect(url).toBe("https://opencode.ai/inference/go/openai/v1/responses");
+    const wire = JSON.parse(init.body);
+    expect(wire.reasoning).toEqual(reasoning);
+    expect(wire.input.map(item => item.type)).toContain("function_call_output");
+    expect(wire).not.toHaveProperty("messages");
+    expect(wire).not.toHaveProperty("thinking");
+  });
+
   it.each([
     [{ previous_response_id: "resp_old" }, "previous_response_id"],
     [{ conversation: "conv_old" }, "conversation"],
@@ -368,6 +502,19 @@ describe("/v1/responses → Anthropic Messages", () => {
     expect(events.some(event => event.type === "response.refusal.delta")).toBe(true);
     expect(terminal(events)[0].response.output[0].content).toEqual([{ type: "refusal", refusal: "Cannot comply." }]);
     expect(JSON.stringify(events)).not.toContain("private");
+  });
+
+  it.each([
+    { reasoning: { effort: "high" } },
+    { reasoning_effort: "high" },
+    { reasoning_effort: "high", reasoning: { summary: "none" } },
+  ])("keeps effort and omits summaries without opt-in %#", async (reasoning) => {
+    const content = [{ type: "thinking", thinking: "hidden summary", signature: "native-signature" }, { type: "text", text: "ok" }];
+    mocks.fetch.mockImplementationOnce(() => sseReply(streamEvents(content)));
+    const events = await eventsFrom(await post({ ...reasoning, stream: true }));
+    expect(sent()).toMatchObject({ thinking: { type: "adaptive", display: "omitted" }, output_config: { effort: "high" } });
+    expect(terminal(events)[0].response.output.map(item => item.type)).toEqual(["message"]);
+    expect(JSON.stringify(events)).not.toContain("hidden summary");
   });
 
   it("keeps the response ID and emits one failure on a transport abort", async () => {

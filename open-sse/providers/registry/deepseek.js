@@ -26,6 +26,7 @@ export default {
       scope: "all",
     },
     quirks: {
+      claudeResponses: { requiresThinkingHistory: true },
       // DeepSeek's Anthropic-compatible endpoint
       // (https://api.deepseek.com/anthropic/v1/messages) accepts ONLY the
       // built-in web_search_* tools and rejects client-defined `custom` tools

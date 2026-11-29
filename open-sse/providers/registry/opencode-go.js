@@ -1,3 +1,5 @@
+import { isDeepSeekModel } from "../models/helpers.js";
+
 export default {
   id: "opencode-go",
   priority: 210,
@@ -21,6 +23,7 @@ export default {
   transport: {
     baseUrl: "https://opencode.ai/inference/go/openai/v1/chat/completions",
     headers: {},
+    quirks: { claudeResponses: { nativeForClaudeModels: true, requiresThinkingHistory: isDeepSeekModel } },
     usage: {
       url: "https://opencode.ai/inference/go/v1/usage",
     },
