@@ -1,3 +1,8 @@
+# v0.5.129 (2026-11-29)
+
+## Fixes
+- **CI**: commit `tests/pnpm-lock.yaml` instead of ignoring it, so the frozen tests install (`pnpm --dir tests install --ignore-workspace --frozen-lockfile`) and its lockfile cache key work on pull requests instead of failing with `ERR_PNPM_NO_LOCKFILE`.
+
 # v0.5.128 (2026-11-29)
 
 ## Features
