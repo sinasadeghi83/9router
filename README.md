@@ -1,6 +1,7 @@
 ## What's new in this fork
 
 - **Antigravity now identifies as the Zed Antigravity ACP agent.** The provider sends the ACP wire, consumer OAuth scopes and captured TLS fingerprint instead of the desktop Hub identity. The dashboard shows each account's live model catalog, quota windows and subscription plan; image generation, web search and combos resolve from the same catalog; and managed OAuth tokens refresh before expiry. OAuth renewal keeps the scopes from the original grant. If Google rejects a grant, reconnect the account.
+- **Point third-party agents at Antigravity.** System prompts from Codex (GPT-5 and GPT-6), DeepSeek Harness, MiniMax Code, Z.ai Code/ZCode, Qwen Code, Cline, Roo Code, Kilo Code, Windsurf, Trae, Cursor, Kiro, Crush, Factory Droid, Amp, Augment Agent, GitHub Copilot CLI and Claude Code are normalized before the request reaches Antigravity: branded openers become the ACP identity and known fingerprint lines are dropped, so a recognized client no longer pays a fake `429` round trip on every turn.
 - **Use Anthropic models from OpenAI Responses clients.** Send `POST /v1/responses` requests to a Claude model on the Anthropic API, Claude OAuth, Bedrock, DeepSeek's Anthropic endpoint or an Anthropic-compatible gateway, and receive Responses JSON or streaming events. The direct translator preserves images, PDFs, parallel and custom tools, explicit conversation history and reasoning summaries; native structured output and hosted web search with citations are available on supported routes.
 - **Organize combos into groups.** Assign combos to named groups, filter them in the dashboard, and grant an API key access to a group. Key permissions follow current group membership.
 - **Route by thinking level.** Give a combo a separate model order for each thinking level. For example, `MyCombo(high)` tries the high-effort models first, then falls back to the combo's default model list.
@@ -1042,6 +1043,8 @@ Models (from the account's live catalog; bare ids default to medium):
 ```
 
 **Pro Tip:** The dashboard lists every model the connected account is allowed to use, so new Gemini and Claude tiers appear without upgrading 9Router. If Google rejects the existing OAuth grant, reconnect the account. Google documents supported editor and third-party access options in its [Antigravity FAQ](https://antigravity.google/docs/faq).
+
+**Client prompts:** system prompts from other coding agents and CLIs are normalized before they reach Antigravity — branded openers become the captured ACP identity and known fingerprint lines are dropped (`ANTIGRAVITY_PROMPT_REWRITES`), while the client's remaining instructions are preserved. A prompt that is still refused is retried once with the system text moved into the first user turn.
 
 </details>
 
