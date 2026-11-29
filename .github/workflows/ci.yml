@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [master-sina]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Frozen install and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.4.2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            tests/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --dir tests install --ignore-workspace --frozen-lockfile
+      - name: Run CLI packaging and launcher tests
+        run: pnpm --dir tests test unit/cli-build-artifacts.test.js unit/cli-launcher-process.test.js
+      # The full suite has existing failures. Report it on PRs while the CLI
+      # checks and both frozen installs remain blocking.
+      - name: Report broader test results
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        run: |
+          pnpm --dir tests exec vitest run --reporter=dot \
+            --exclude '**/*.live.test.js' --exclude '**/*.real.test.js'
