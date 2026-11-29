@@ -157,7 +157,7 @@ async function tryDedicatedProvider({ provider, providerConfig, body, credential
  * @param {object|null} options.credentials  Provider credentials
  * @param {object}   [options.log]           Logger
  */
-export async function handleSearchCore({ body, provider, providerConfig, credentials, log }) {
+export async function handleSearchCore({ body, provider, providerConfig, credentials, searchModel, log }) {
   const globalStartTime = Date.now();
 
   // 1. Sanitize query
@@ -181,7 +181,7 @@ export async function handleSearchCore({ body, provider, providerConfig, credent
       provider: provider.id,
       query: clean,
       maxResults: normalizedBody.max_results,
-      model: provider.searchViaChat.defaultModel,
+      model: searchModel || provider.searchViaChat.defaultModel,
       credentials,
       log
     });
@@ -203,7 +203,7 @@ export async function handleSearchCore({ body, provider, providerConfig, credent
       provider: provider.id,
       query: clean,
       maxResults: normalizedBody.max_results,
-      model: provider.searchViaChat.defaultModel,
+      model: searchModel || provider.searchViaChat.defaultModel,
       credentials,
       log
     });

@@ -1,3 +1,4 @@
+import { resolveAntigravitySearchModel } from "../services/antigravityCatalog.js";
 import { runAntigravityRequest } from "../services/antigravityOAuth.js";
 import {
   getProviderCredentials,
@@ -201,11 +202,25 @@ async function handleSingleProviderSearch(body, providerInput, request, apiKey, 
 
     log.info("AUTH", `\x1b[32mUsing ${providerId} account: ${credentials.connectionName}\x1b[0m`);
 
+    let searchModel;
+    if (providerId === "antigravity") {
+      searchModel = await resolveAntigravitySearchModel(
+        credentials._connection || credentials, resolvedProvider.searchViaChat?.defaultModel,
+      );
+      if (!searchModel) {
+        excludeConnectionIds.add(credentials.connectionId);
+        lastError = "No grounded-search model is available on the connected Antigravity accounts";
+        lastStatus = HTTP_STATUS.NOT_FOUND;
+        continue;
+      }
+    }
+
     const execute = (refreshedCredentials) => handleSearchCore({
       body: coreBody,
       provider: resolvedProvider,
       providerConfig,
       credentials: refreshedCredentials,
+      searchModel,
       log,
       onCredentialsRefreshed: async (newCreds) => {
         await updateProviderCredentials(credentials.connectionId, {

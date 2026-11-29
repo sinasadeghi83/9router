@@ -30,7 +30,7 @@ vi.mock("open-sse/utils/proxyFetch.js", () => ({
   },
 }));
 
-import { getAntigravityCatalog, listAntigravityCatalogs, unionAntigravityModels } from "@/sse/services/antigravityCatalog.js";
+import { getAntigravityCatalog, listAntigravityCatalogs, resolveAntigravitySearchModel, unionAntigravityModels } from "@/sse/services/antigravityCatalog.js";
 import { buildModelsList } from "@/app/api/v1/models/route.js";
 import { getProviderCredentials } from "@/sse/services/auth.js";
 import { antigravityCatalogKeys, catalogAntigravityModels, parseAntigravityModels } from "open-sse/services/antigravityModels.js";
@@ -87,4 +87,18 @@ describe("Antigravity live model discovery", () => {
     const models = unionAntigravityModels(await listAntigravityCatalogs([empty, enabled]));
     expect(models.map(({ id }) => id)).toEqual(["gemini-4-hydrogen-medium", "gemini-4-hydrogen"]);
   });
+  it("selects an available grounding model for the selected account", async () => {
+    const connection = { id: "catalog-search", accessToken: "search" };
+    mocks.catalogs.set("search", { models: {
+      "gemini-2.5-flash": { supportsGrounding: false },
+      "gemini-4-hydrogen-medium": { supportsGrounding: true },
+      "gemini-3.1-flash-image": {},
+    } });
+    expect(await resolveAntigravitySearchModel(connection, "gemini-2.5-flash"))
+      .toBe("gemini-4-hydrogen-medium");
+    expect(await resolveAntigravitySearchModel({
+      ...connection, providerSpecificData: { enabledModels: ["gemini-2.5-flash"] },
+    }, "gemini-2.5-flash")).toBeNull();
+  });
+
 });

@@ -1,3 +1,5 @@
+import { getModelUpstreamId } from "open-sse/config/providerModels.js";
+import { getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import {
   antigravityAccountAllows,
@@ -59,6 +61,24 @@ export function listAntigravityCatalogs(connections) {
     connection,
     catalog: await getAntigravityCatalog(connection),
   })));
+}
+
+export async function resolveAntigravitySearchModel(connection, defaultModel) {
+  const catalog = await getAntigravityCatalog(connection);
+  const allows = (id) => antigravityAccountAllows(connection, id, antigravityModelKey(id));
+  if (!catalog) return defaultModel && allows(defaultModel) ? defaultModel : null;
+
+  const available = catalog.models.filter((model) => {
+    if (!allows(model.id) || model.kind === "image") return false;
+    if (model.capabilities?.search !== undefined) return model.capabilities.search;
+    if (model.id === defaultModel) return true;
+    // Only use known Gemini search capability when the account omits grounding metadata.
+    const caps = getCapabilitiesForModel("antigravity", model.id);
+    return model.id.startsWith("gemini-") && caps.search && !caps.imageOutput;
+  });
+  const selected = available.find(({ id }) => id === defaultModel) ||
+    available.find(({ capabilities }) => capabilities?.search === true) || available[0];
+  return selected ? getModelUpstreamId("ag", selected.id).replace(/\([^()]+\)\s*$/, "") : null;
 }
 
 export function unionAntigravityModels(catalogs) {

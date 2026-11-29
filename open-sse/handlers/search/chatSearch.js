@@ -6,7 +6,8 @@
 import { PROVIDER_MEDIA } from "../../providers/index.js";
 import { ANTIGRAVITY_IDE_USER_AGENT } from "../../providers/shared.js";
 import { antigravityDirectFetch } from "../../providers/antigravityClient.js";
-import { acpProject } from "../../providers/antigravityAcp.js";
+import { normalizeCloudCodeProjectId } from "../../services/usage/shared.js";
+import { getResolvedProxyOptions, proxyAwareFetch } from "../../utils/proxyFetch.js";
 
 // Default search model + endpoint derive from registry searchViaChat (single source)
 const searchModel = (id) => PROVIDER_MEDIA[id]?.searchViaChat?.defaultModel;
@@ -106,11 +107,10 @@ const CHAT_SEARCH_CONFIG = {
     endpoint: () => searchEndpoint("antigravity"),
     // Upstream 403s on a missing or fabricated project — surface the real cause
     requireCredentials: (credentials) =>
-      credentials?.projectId ? null : "Antigravity account has no projectId — reconnect the account",
+      normalizeCloudCodeProjectId(credentials?.projectId) ? null : "Antigravity account has no projectId — reconnect the account",
     buildBody: (query, model, credentials) => ({
-      // The ACP agent forwards project as an object and sends no userAgent or
-      // requestType markers in the Cloud Code envelope.
-      project: acpProject(credentials.projectId),
+      // Search uses the same generation endpoint and scalar project field.
+      project: normalizeCloudCodeProjectId(credentials.projectId),
       model,
       request: {
         contents: [{ role: "user", parts: [{ text: query }] }],
@@ -485,14 +485,16 @@ export async function handleChatSearch({
   let upstreamLatency;
   let data;
   try {
-    resp = await fetch(url, {
+    const options = {
       method: "POST",
       headers,
       body: JSON.stringify(body),
       signal: controller.signal,
-      // Identity-parity transport: same six-header HTTP/1.1 wire as the client.
-      ...(provider === "antigravity" ? { directFetch: antigravityDirectFetch } : {})
-    });
+    };
+    resp = provider === "antigravity"
+      ? await proxyAwareFetch(url, { ...options, directFetch: antigravityDirectFetch },
+        getResolvedProxyOptions(credentials?.providerSpecificData))
+      : await fetch(url, options);
     upstreamLatency = Date.now() - upstreamStart;
     try {
       data = await resp.json();

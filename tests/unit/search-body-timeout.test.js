@@ -1,6 +1,12 @@
 import dns from "node:dns";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+const proxyFetch = vi.hoisted(() => vi.fn());
+vi.mock("../../open-sse/utils/proxyFetch.js", async (original) => ({
+  ...await original(),
+  proxyAwareFetch: proxyFetch,
+}));
+
 import { handleChatSearch } from "../../open-sse/handlers/search/chatSearch.js";
 import { handleSearchCore } from "../../open-sse/handlers/search/index.js";
 
@@ -43,6 +49,7 @@ const XQUIK = {
 };
 
 afterEach(() => {
+  proxyFetch.mockReset();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -51,7 +58,7 @@ afterEach(() => {
 describe("search upstream timeout covers the response body", () => {
   it("chat search (antigravity): headers then a stalled body → 504 after the request timeout, not a hang", async () => {
     vi.useFakeTimers();
-    vi.stubGlobal("fetch", vi.fn(async (_url, init) => stalledResponse(init.signal)));
+    proxyFetch.mockImplementation(async (_url, init) => stalledResponse(init.signal));
     const log = { warn: vi.fn(), error: vi.fn() };
 
     const pending = handleChatSearch({
@@ -68,14 +75,32 @@ describe("search upstream timeout covers the response body", () => {
 
   it("chat search (antigravity): a normal answer still succeeds and leaves no timer behind", async () => {
     vi.useFakeTimers();
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(AG_ANSWER), { status: 200 })));
+    proxyFetch.mockResolvedValue(Response.json(AG_ANSWER));
 
     const result = await handleChatSearch({
       provider: "antigravity",
       query: "q",
-      credentials: { accessToken: "token", projectId: "project" },
+      model: "gemini-4-hydrogen-medium",
+      credentials: {
+        accessToken: "token",
+        projectId: { id: "project" },
+        providerSpecificData: {
+          connectionProxyEnabled: true,
+          connectionProxyUrl: "http://proxy.invalid:8080",
+          connectionProxyPoolId: "proxy-pool",
+          strictProxy: true,
+        },
+      },
     });
 
+    const [[, init, proxy]] = proxyFetch.mock.calls;
+    expect(proxy).toMatchObject({
+      connectionProxyEnabled: true,
+      connectionProxyUrl: "http://proxy.invalid:8080",
+      proxyPoolId: "proxy-pool",
+      strictProxy: true,
+    });
+    expect(JSON.parse(init.body)).toMatchObject({ model: "gemini-4-hydrogen-medium", project: "project" });
     expect(result).toMatchObject({ success: true, status: 200 });
     expect(result.data.answer.text).toBe("answer");
     expect(result.data.results[0].url).toBe("https://example.com/a");
@@ -83,7 +108,7 @@ describe("search upstream timeout covers the response body", () => {
   });
 
   it("chat search: a body that is not JSON is still reported as an invalid upstream response", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => new Response("<html>oops</html>", { status: 200 })));
+    proxyFetch.mockResolvedValue(new Response("<html>oops</html>", { status: 200 }));
 
     const result = await handleChatSearch({
       provider: "antigravity",

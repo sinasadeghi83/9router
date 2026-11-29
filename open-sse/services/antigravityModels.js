@@ -57,7 +57,9 @@ export function catalogAntigravityModels(entries) {
     const known = registryById.get(id);
     const contextLength = info.maxTokens ?? info.contextLength;
     const maxOutputTokens = info.maxOutputTokens;
+    const search = info.supportsGoogleSearch ?? info.supportsGrounding ?? info.supportsWebSearch;
     const capabilities = {
+      ...(typeof search === "boolean" && { search }),
       ...(Number.isFinite(contextLength) && { contextWindow: contextLength }),
       ...(Number.isFinite(maxOutputTokens) && { maxOutput: maxOutputTokens }),
       ...(typeof info.supportsImages === "boolean" && { vision: info.supportsImages }),
