@@ -1,3 +1,4 @@
+import { getResolvedProxyOptions } from "../../utils/proxyFetch.js";
 // Antigravity image adapter - delegates to the executor for correct request
 // ACP Cloud Code envelope (project/model/request) and auth headers.
 import { nowSec, sizeToAspectRatio } from "./_base.js";
@@ -90,6 +91,7 @@ export default {
       body: chatBody,
       stream: false,
       credentials,
+      proxyOptions: getResolvedProxyOptions(credentials?.providerSpecificData),
       log,
     });
 

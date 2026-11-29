@@ -160,7 +160,7 @@ export async function GET(request, { params }) {
       return Response.json({ message: "Usage not available for this connection" });
     }
 
-    // Resolve connection proxy config; force strictProxy=false so quota/refresh fall back to direct on failure
+    // Keep existing quota fallback for other providers. Antigravity honors the account's strict proxy setting.
     const proxyConfig = await resolveConnectionProxyConfig(connection.providerSpecificData);
     const proxyOptions = {
       connectionProxyEnabled: proxyConfig.connectionProxyEnabled === true,
@@ -172,7 +172,7 @@ export async function GET(request, { params }) {
 
     if (isOAuth && connection.provider === "antigravity") {
       const usage = await withAntigravityOAuth(connection, (current) =>
-        getUsageForProvider(current, proxyOptions, { force }), {
+        getUsageForProvider(current, proxyConfig, { force }), {
         proxyOptions: proxyConfig,
         statusOf: (result) => isAuthExpiredMessage(result) ? 401 : undefined,
       });

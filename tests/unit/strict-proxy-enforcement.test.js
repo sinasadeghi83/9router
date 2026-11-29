@@ -67,6 +67,16 @@ describe("strictProxy refuses a direct connection (#4333)", () => {
     ).rejects.toThrow(/strictProxy/);
   });
 
+  it("rejects a missing strict connection proxy before selecting the direct adapter", async () => {
+    const directFetch = vi.fn();
+    directFetch.proxyCapable = true;
+    await expect(proxyAwareFetch("https://cloudcode-pa.googleapis.com/test", { directFetch }, {
+      strictProxy: true,
+      connectionProxyPoolId: "missing-pool",
+    })).rejects.toThrow(/strictProxy/);
+    expect(directFetch).not.toHaveBeenCalled();
+  });
+
   it("does not block a caller that sets strictProxy with no proxy configured", async () => {
     // The Qoder executor passes strictProxy:true to mean "do not replay this
     // request directly if the proxy fails" — a replayed COSY signature gets a

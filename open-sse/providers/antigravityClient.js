@@ -13,6 +13,7 @@
 // desktop identity in src/mitm/antigravityIdeVersion.js is intentionally NOT
 // used here: MITM keeps emulating the Hub for intercepted desktop traffic.
 
+import { createHash } from "node:crypto";
 import {
   ANTIGRAVITY_ACP_TLS_EMULATION,
   ANTIGRAVITY_ACP_USER_AGENT,
@@ -110,7 +111,9 @@ function buildTransport(wreq, { proxyUrl, hostname, ip }) {
 }
 
 async function getTransport(wreq, params) {
-  const key = [proxyLabel(params.proxyUrl), params.proxyUrl ? "" : params.hostname, params.proxyUrl ? "" : params.ip].join("|");
+  const key = params.proxyUrl
+    ? createHash("sha256").update(params.proxyUrl).digest("hex")
+    : [params.hostname, params.ip].join("|");
   if (!transports.has(key)) {
     if (transports.size >= TRANSPORT_CACHE_MAX) {
       const oldestKey = transports.keys().next().value;
@@ -151,7 +154,10 @@ function toResponse(res, proxyUrl) {
   });
 }
 
-async function fallbackFetch(url, options) {
+async function fallbackFetch(url, options, proxyUrl) {
+  if (proxyUrl) {
+    throw new Error("The Antigravity transport requires its native runtime for proxy requests.");
+  }
   const { fetch } = await import("undici");
   dbg("ANTIGRAVITY", "wreq-js unavailable: falling back to undici (header order/TLS profile degraded)");
   return fetch(url, options);
@@ -217,7 +223,7 @@ export async function antigravityDirectFetch(url, options = {}, proxyUrl = "") {
       headers: headersToObject(sendConnectionHeader ? headers : withoutConnectionHeader(headers)),
       body: body === null ? undefined : body,
       signal: options.signal,
-    });
+    }, proxyUrl);
   }
 
   const res = await sendWithWreq({
@@ -258,7 +264,7 @@ export async function antigravityOAuthDirectFetch(url, options = {}, proxyUrl = 
       headers: headersToObject(sendConnectionHeader ? headers : withoutConnectionHeader(headers)),
       body: formBody,
       signal: options.signal,
-    });
+    }, proxyUrl);
   }
 
   const res = await sendWithWreq({
@@ -292,7 +298,7 @@ export async function antigravityAcpUserInfo(accessToken, options = {}) {
         method: "GET",
         headers: headersToObject(sendConnectionHeader ? headers : withoutConnectionHeader(headers)),
         signal: init.signal,
-      });
+      }, proxyUrl);
     }
     const res = await sendWithWreq({
       wreq,
