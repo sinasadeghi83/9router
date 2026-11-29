@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import { BaseExecutor } from "./base.js";
 import { PROVIDERS } from "../config/providers.js";
-import { ANTIGRAVITY_HEADERS, ANTIGRAVITY_PROMPT_REWRITES, ANTIGRAVITY_DEFAULT_SYSTEM } from "../config/appConstants.js";
+import { ANTIGRAVITY_HEADERS, ANTIGRAVITY_DEFAULT_SYSTEM, applyAntigravityPromptRewrites } from "../config/appConstants.js";
 import { GEMINI_ROLE } from "../translator/schema/roles.js";
 import { HTTP_STATUS } from "../config/runtimeConfig.js";
 import { resolveSessionId, toNumericSessionId } from "../utils/sessionManager.js";
@@ -371,14 +371,13 @@ export class AntigravityExecutor extends BaseExecutor {
     const { tools: _originalTools, toolConfig: _originalToolConfig, ...requestWithoutTools } = body.request || {};
     stripBlacklisted(requestWithoutTools);
     
-    // Rewrite competing-client branding in system prompts (e.g. Zed's Claude prompt,
-    // OpenCode naming) so Antigravity doesn't flag the request with a 429 Quota Exhausted.
+    // Rewrite competing-client branding in system prompts (Zed's Claude prompt, Codex, Cline,
+    // DeepSeek Harness, MiniMax Code, Z.ai, OpenCode naming, ...) so Antigravity doesn't flag the
+    // request with a 429 Quota Exhausted. See ANTIGRAVITY_PROMPT_REWRITES for the covered clients.
     if (requestWithoutTools.systemInstruction?.parts) {
       for (const part of requestWithoutTools.systemInstruction.parts) {
         if (typeof part.text !== "string") continue;
-        for (const { from, to } of ANTIGRAVITY_PROMPT_REWRITES) {
-          part.text = part.text.replaceAll(from, to);
-        }
+        part.text = applyAntigravityPromptRewrites(part.text);
       }
     }
 

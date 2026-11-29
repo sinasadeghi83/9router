@@ -18,10 +18,14 @@ function systemTextSentToAntigravity(systemContent) {
 }
 
 describe("Antigravity strips the Claude Code billing header from system prompts", () => {
-  it("removes the header line prepended by Claude Code", () => {
-    const text = systemTextSentToAntigravity(`${HEADER}\n\nYou are Claude Code, Anthropic's official CLI for Claude.`);
+  it("removes the header line and replaces the Claude Code identity", () => {
+    const text = systemTextSentToAntigravity(`${HEADER}\n\nYou are Claude Code, Anthropic's official CLI for Claude.\nKeep the diff small.`);
     expect(text).not.toContain("x-anthropic-billing-header");
-    expect(text).toContain("You are Claude Code, Anthropic's official CLI for Claude.");
+    // The identity line is competing-client branding too: ANTIGRAVITY_PROMPT_REWRITES swaps it
+    // for the ACP opener instead of forwarding "Anthropic ... Claude" upstream.
+    expect(text).not.toContain("Anthropic");
+    expect(text).toContain("You are Antigravity");
+    expect(text).toContain("Keep the diff small.");
   });
 
   it("removes the header when it is not the first line", () => {

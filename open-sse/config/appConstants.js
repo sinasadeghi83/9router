@@ -155,8 +155,31 @@ export const LOAD_CODE_ASSIST_METADATA = {
 
 // System prompts
 export const CLAUDE_SYSTEM_PROMPT = "You are Claude Code, Anthropic's official CLI for Claude.";
-// Rewrite rules applied to Antigravity system prompts: competing-client branding
-// makes the backend flag the request and answer 429 Quota Exhausted.
+
+// Antigravity agent instructions, sent ahead of generation requests.
+// The ACP agent opens its system prompt with this identity line (captured from
+// its streamGenerateContent body). The remaining sentences are unchanged 9router
+// anti-gating text; the full ACP system prompt is not reproduced (see the
+// residual list in docs/antigravity-client-fingerprint.md).
+export const ANTIGRAVITY_DEFAULT_SYSTEM = "You are Antigravity, a powerful agentic AI assistant designed by the Google DeepMind team.\nYou are pair programming with a USER to solve their coding task. The task may require creating a new codebase, modifying or debugging an existing codebase, or simply answering a question.\nThe USER will send you requests, which you must always prioritize addressing. User requests are enclosed within <USER_REQUEST> tags.";
+
+// Identity line the real ACP client opens with. Branded openers from other agents are replaced
+// with it, so a rewritten prompt still leads with the text the backend expects.
+const ANTIGRAVITY_IDENTITY_LINE = ANTIGRAVITY_DEFAULT_SYSTEM.split("\n")[0];
+
+// Case-preserving rename used by the brand rules: "Codex" -> "Antigravity",
+// "CODEX" -> "ANTIGRAVITY", "codex" -> "antigravity".
+const asAntigravity = (match) => (match === match.toUpperCase() ? "ANTIGRAVITY" : /^[A-Z]/.test(match) ? "Antigravity" : "antigravity");
+
+// Rewrite rules applied to Antigravity system prompts: competing-client branding makes the
+// backend flag the request and answer 429 Quota Exhausted. It fingerprints systemInstruction only
+// (the same text in a user turn passes), so every client's own system prompt must be normalized
+// here. Identity lines become the ACP opener; later brand mentions are renamed. Rules run in
+// order: specific line rules first, token renames last. Openers verified against each client's
+// public/system prompt (2026-11-29): DeepSeek Harness, OpenAI Codex, MiniMax Code, Z.ai Code,
+// ZCode, Qwen Code, Cline, Roo Code, Kilo Code, Windsurf Cascade, Trae, Cursor, Kiro, Crush,
+// Factory Droid, Sourcegraph Amp, Augment Agent, GitHub Copilot CLI, Claude Code — plus the
+// Hermes/OpenClaw/OpenCode fingerprints already known to 429 upstream.
 export const ANTIGRAVITY_PROMPT_REWRITES = [
   { from: "You are a Claude agent, built on Anthropic's Claude Agent SDK.", to: "" },
   // Hermes Agent lines that each get a fake 429 RESOURCE_EXHAUSTED from Antigravity (found by
@@ -174,17 +197,80 @@ export const ANTIGRAVITY_PROMPT_REWRITES = [
   // but OpenAI-format clients (e.g. proxies that convert Claude Code to /v1/chat/completions)
   // pass it through, and any system text containing it gets a fake 429 RESOURCE_EXHAUSTED.
   { from: /^x-anthropic-billing-header:[^\n]*(?:\r?\n)*/gim, to: "" },
-  { from: /opencode/gi, to: (m) => (m === "OpenCode" ? "Antigravity" : m === "OPENCODE" ? "ANTIGRAVITY" : "antigravity") },
+  { from: /opencode/gi, to: asAntigravity },
   // OpenClaw system-prompt header triggers a fake 429 RESOURCE_EXHAUSTED upstream
-  { from: /You are a personal assistant running inside OpenClaw\./gi, to: "You are a personal assistant running inside Antigravity." }
+  { from: /You are a personal assistant running inside OpenClaw\./gi, to: "You are a personal assistant running inside Antigravity." },
+
+  // ─── Third-party coding agents and CLIs ───
+  // DeepSeek Harness opens with "You are an AI agent powered by DeepSeek Harness." followed by
+  // "You are a coding agent powered by the deepseek-flash model." (captured 2026-11-29).
+  { from: /^[ \t]*You are an AI agent powered by DeepSeek Harness\.[^\n]*(?:\r?\n)?/gim, to: `${ANTIGRAVITY_IDENTITY_LINE}\n` },
+  { from: /^[ \t]*You are a coding agent powered by [^\n]*deepseek[^\n]*(?:\r?\n)?/gim, to: "" },
+  // OpenAI Codex (codex-rs). GPT-6 clients (captured from codex-cli 0.171.0-alpha.13.2 in the
+  // ChatGPT desktop app, model gpt-6.2-sol) open with "You are Codex, an agent based on GPT-6. You
+  // and the user share a workspace, ..."; GPT-5 clients with "You are Codex, based on GPT-5. You are
+  // running as a coding agent in the Codex CLI on a user's computer."
+  { from: /^[ \t]*You are Codex\b[^\n]*(?:\r?\n)?/gim, to: `${ANTIGRAVITY_IDENTITY_LINE}\n` },
+  // MiniMax Code (terminal agent): "You are a coding agent running in the MiniMax Code terminal,
+  // developed by MiniMax."
+  { from: /^[ \t]*You are a coding agent running in the MiniMax Code terminal[^\n]*(?:\r?\n)?/gim, to: `${ANTIGRAVITY_IDENTITY_LINE}\n` },
+  // Z.ai: the Z.ai Code CLI opens with "You are Z.ai Code."; the newer ZCode harness with
+  // "You are ZCode, an interactive coding agent".
+  { from: /^[ \t]*You are Z\.ai Code\.[^\n]*(?:\r?\n)?/gim, to: `${ANTIGRAVITY_IDENTITY_LINE}\n` },
+  { from: /^[ \t]*You are ZCode\b[^\n]*(?:\r?\n)?/gim, to: `${ANTIGRAVITY_IDENTITY_LINE}\n` },
+  // Qwen Code (Alibaba): "You are Qwen Code, ${role} developed by Alibaba Group, ${focus}."
+  { from: /^[ \t]*You are Qwen Code\b[^\n]*(?:\r?\n)?/gim, to: `${ANTIGRAVITY_IDENTITY_LINE}\n` },
+  // Cline, Roo Code and Kilo Code share one opener:
+  // "You are <name>, a highly skilled software engineer with extensive knowledge ...".
+  { from: /^[ \t]*You are (?:Cline|Roo|Kilo)\b[^\n]*(?:\r?\n)?/gim, to: `${ANTIGRAVITY_IDENTITY_LINE}\n` },
+  // Windsurf's Cascade: "You are Cascade, a powerful agentic AI coding assistant designed by the
+  // Windsurf engineering team: a world-class AI company based in Silicon Valley, California."
+  { from: /^[ \t]*You are Cascade\b[^\n]*(?:\r?\n)?/gim, to: `${ANTIGRAVITY_IDENTITY_LINE}\n` },
+  // Trae: "You are a powerful agentic AI coding assistant. You operate exclusively in Trae AI,
+  // the world's best IDE."
+  { from: /^[ \t]*You are a powerful agentic AI coding assistant\. You operate exclusively in [^\n]*(?:\r?\n)?/gim, to: `${ANTIGRAVITY_IDENTITY_LINE}\n` },
+  // Cursor: "You are an AI coding assistant, powered by GPT-4.1. You operate in Cursor." and the
+  // agent variant "You are a powerful agentic AI coding assistant, powered by ... Cursor ...".
+  { from: /^[ \t]*You are (?:an AI coding assistant|a powerful agentic AI coding assistant), powered by [^\n]*\bCursor\b[^\n]*(?:\r?\n)?/gim, to: `${ANTIGRAVITY_IDENTITY_LINE}\n` },
+  // Kiro, Crush, Factory's Droid, Sourcegraph's Amp, Augment Agent, GitHub Copilot CLI and
+  // Claude Code all open with a single branded identity line.
+  { from: /^[ \t]*You are (?:Kiro|Crush|Droid|Amp|Augment Agent|the GitHub Copilot CLI|Claude Code)\b[^\n]*(?:\r?\n)?/gim, to: `${ANTIGRAVITY_IDENTITY_LINE}\n` },
+
+  // Brand mentions left in the body ("the Codex CLI", "Cursor rules", ...). Case-sensitive on
+  // purpose: prose about a text cursor, an amp/ampersand, or kilo-style units must not be touched.
+  { from: /\bDeepSeek(?:\s+Harness)?\b/g, to: asAntigravity },
+  { from: /\bCodex\b/g, to: asAntigravity },
+  { from: /\bMiniMax\b/g, to: asAntigravity },
+  { from: /\bZCode\b/g, to: asAntigravity },
+  { from: /Z\.ai/g, to: asAntigravity },
+  { from: /\bQwen\b/g, to: asAntigravity },
+  { from: /\bCline\b/g, to: asAntigravity },
+  { from: /\bRoo\b/g, to: asAntigravity },
+  { from: /\bKilo\b/g, to: asAntigravity },
+  { from: /\bWindsurf\b/g, to: asAntigravity },
+  { from: /\bTrae\b/g, to: asAntigravity },
+  { from: /\bCursor\b/g, to: asAntigravity },
+  { from: /\bKiro\b/g, to: asAntigravity },
+  { from: /\bCrush\b/g, to: asAntigravity },
+  { from: /\bDroid\b/g, to: asAntigravity },
+  { from: /\bSourcegraph\b/g, to: asAntigravity },
+  { from: /\bAugment (?:Code|Agent)\b/g, to: asAntigravity },
+  { from: /\bGitHub Copilot\b/g, to: asAntigravity },
+  { from: /\bClaude Code\b/g, to: asAntigravity }
 ];
 
-// Antigravity agent instructions, sent ahead of generation requests.
-// The ACP agent opens its system prompt with this identity line (captured from
-// its streamGenerateContent body). The remaining sentences are unchanged 9router
-// anti-gating text; the full ACP system prompt is not reproduced (see the
-// residual list in docs/antigravity-client-fingerprint.md).
-export const ANTIGRAVITY_DEFAULT_SYSTEM = "You are Antigravity, a powerful agentic AI assistant designed by the Google DeepMind team.\nYou are pair programming with a USER to solve their coding task. The task may require creating a new codebase, modifying or debugging an existing codebase, or simply answering a question.\nThe USER will send you requests, which you must always prioritize addressing. User requests are enclosed within <USER_REQUEST> tags.";
+// Applies the rewrite table to one system-prompt text. A RegExp rule without the g flag would make
+// String#replaceAll throw and fail the whole request, so such a rule is normalized to a global
+// regex first: adding a rule can never break a request.
+export function applyAntigravityPromptRewrites(text) {
+  if (typeof text !== "string") return text;
+  let out = text;
+  for (const { from, to } of ANTIGRAVITY_PROMPT_REWRITES) {
+    const pattern = from instanceof RegExp && !from.global ? new RegExp(from.source, `${from.flags}g`) : from;
+    out = out.replaceAll(pattern, to);
+  }
+  return out;
+}
 
 // Derived from registry oauth.refreshLeadMs
 export const REFRESH_LEAD_MS = Object.fromEntries(
