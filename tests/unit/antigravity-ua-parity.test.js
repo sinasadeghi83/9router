@@ -91,7 +91,11 @@ describe("Antigravity ACP identity", () => {
     expect(ANTIGRAVITY_ACP_LOAD_CODE_ASSIST_BODY).toBe(captured.loadCodeAssist.body);
     expect(Buffer.byteLength(ANTIGRAVITY_ACP_LOAD_CODE_ASSIST_BODY)).toBe(captured.loadCodeAssist.contentLength);
     expect(acpOnboardUserBody("free-tier")).toBe('{"tierId": "free-tier", "metadata": {"ideType": "ANTIGRAVITY"}}');
-    expect(acpAvailableModelsBody("p1")).toBe('{"project": {"id": "p1"}}');
+  });
+
+  it("sends a scalar project ID for model discovery when available", () => {
+    expect(acpAvailableModelsBody("p1")).toBe('{"project": "p1"}');
+    expect(acpAvailableModelsBody({ id: " p1 " })).toBe('{"project": "p1"}');
     expect(acpAvailableModelsBody(null)).toBe(ANTIGRAVITY_ACP_EMPTY_BODY);
   });
 

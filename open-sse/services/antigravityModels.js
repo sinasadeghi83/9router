@@ -33,8 +33,7 @@ export function fetchAntigravityModels(accessToken, projectId, proxyOptions) {
       "User-Agent": ANTIGRAVITY_IDE_USER_AGENT,
     },
     directFetch: antigravityDirectFetch,
-    // ACP sends the project as an object ({"project": {"id": ...}}); when it is
-    // unknown the router keeps {} so a cold catalog still works.
+    // fetchAvailableModels accepts a scalar project ID or an empty body object.
     body: acpAvailableModelsBody(projectId),
   }, 10_000, proxyOptions);
 }

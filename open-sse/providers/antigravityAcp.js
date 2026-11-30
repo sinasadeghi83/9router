@@ -113,7 +113,7 @@ export function acpOnboardUserBody(tierId) {
   return '{"tierId": "' + tier + '", "metadata": {"ideType": "ANTIGRAVITY"}}';
 }
 
-// Model discovery uses a project object. Generation uses the scalar project ID.
+// Project IDs can come from persisted credentials or loadCodeAssist responses.
 export function acpProject(projectId) {
   if (projectId === null || projectId === undefined) return null;
   if (typeof projectId === "object") {
@@ -126,7 +126,7 @@ export function acpProject(projectId) {
 }
 
 export function acpAvailableModelsBody(projectId) {
-  const project = acpProject(projectId);
+  const project = acpProject(projectId)?.id;
   // The real client would send {"project": ""} when no project is resolved; the
   // router keeps the empty-anonymous body instead so a cold catalog still works.
   if (!project) return ANTIGRAVITY_ACP_EMPTY_BODY;
