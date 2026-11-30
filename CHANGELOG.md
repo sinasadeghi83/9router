@@ -1,3 +1,8 @@
+# v0.5.130 (2026-11-30)
+
+## Fixes
+- **Antigravity** now sends the project ID as a string in model discovery requests, resolving the HTTP 400 that prevented live model discovery and usage checks.
+
 # v0.5.129 (2026-11-29)
 
 ## Fixes
