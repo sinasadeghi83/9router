@@ -64,6 +64,7 @@ export default {
   ],
   // Live GET api.z.ai/api/coding/paas/v4/models (2026-11-10).
   models: [
+    { id: "glm-5.4", name: "GLM 5.4" },
     { id: "glm-5.3", name: "GLM 5.3" },
     { id: "glm-5.3-flash", name: "GLM 5.3 Flash (Vision)" },
     { id: "glm-5.3-flashx", name: "GLM 5.3 FlashX" },
