@@ -459,7 +459,14 @@ describe("/v1/responses → Anthropic Messages", () => {
 
   it("restores the client tool name before decoding a custom tool call", async () => {
     mocks.getCredentials.mockResolvedValueOnce({ accessToken: "sk-ant-oat-test", connectionId: "test", connectionName: "test" });
-    mocks.fetch.mockImplementationOnce((_url, request) => {
+    // An OAuth connection resolves its account identity with a profile GET
+    // before the Messages call, so that request comes first.
+    mocks.fetch.mockImplementationOnce((url) => {
+      expect(url).toBe("https://api.anthropic.com/api/oauth/profile");
+      return Response.json({ account: { uuid: "00000000-0000-4000-8000-000000000000" } });
+    });
+    mocks.fetch.mockImplementationOnce((url, request) => {
+      expect(url.startsWith(ENDPOINT)).toBe(true);
       const wire = JSON.parse(request.body);
       const name = wire.tools[0].name;
       expect(name).not.toBe("write_note");
