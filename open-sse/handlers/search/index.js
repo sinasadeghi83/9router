@@ -58,6 +58,15 @@ function successResult(data) {
   return { success: true, data, response: jsonResponse(data, 200) };
 }
 
+/** Origin of the deployment-configured endpoint, which may legitimately be internal. */
+function configuredOrigin(providerConfig) {
+  try {
+    return [new URL(providerConfig.baseUrl).origin];
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Run a single dedicated search provider attempt.
  * @returns {Promise<{success:boolean, status?:number, error?:string, data?:object}>}
@@ -102,7 +111,12 @@ async function tryDedicatedProvider({ provider, providerConfig, body, credential
 
   try {
     // Timer is cleared in finally, after the body is read: a stalled body must hit the timeout too.
-    const resp = await fetchPublic(url, { ...init, headers: sanitizeHeaders(init.headers), signal: controller.signal });
+    // The provider's own endpoint is admin-configured and may be internal
+    // (self-hosted SearXNG on loopback / a private Docker network). Client
+    // overrides and every redirect still go through the SSRF guard.
+    const resp = await fetchPublic(url, { ...init, headers: sanitizeHeaders(init.headers), signal: controller.signal }, {
+      trustedOrigins: configuredOrigin(providerConfig),
+    });
     if (!resp.ok) {
       const errText = await resp.text().catch(() => "");
       log?.error?.("SEARCH", `${provider.id} ${resp.status}: ${errText.slice(0, 200)}`);
