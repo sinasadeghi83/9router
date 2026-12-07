@@ -13,6 +13,9 @@ import { unwrapClineEnvelope } from "../../shared/clineEnvelope.js";
 import { buildRequestDetail, extractRequestConfig, extractUsageFromResponse, saveUsageStats, formatDoneLine } from "./requestDetail.js";
 import { saveRequestDetail } from "@/lib/usageDb.js";
 import { decloakToolNames } from "../../utils/claudeCloaking.js";
+import { toOpenAIUsage } from "../../translator/concerns/usage.js";
+import { toOpenAIFinish } from "../../translator/concerns/finishReason.js";
+import { storeGeminiThoughtSignature } from "../../services/thoughtSignatureStore.js";
 import {
   openAICompletionToClaudeMessage,
   openAICompletionToResponses,
@@ -36,12 +39,12 @@ export {
  * already answered in Chat Completions shape got the second step, so a Responses
  * API client in front of Gemini/Antigravity received a chat.completion body.
  */
-export function translateNonStreamingResponse(responseBody, targetFormat, sourceFormat, customToolNames = null, body = null, model = null, toolNameMap = null) {
+export function translateNonStreamingResponse(responseBody, targetFormat, sourceFormat, customToolNames = null, body = null, model = null, toolNameMap = null, sessionId = null) {
   if (targetFormat === sourceFormat) return responseBody;
   if (targetFormat === FORMATS.CLAUDE && sourceFormat === FORMATS.OPENAI_RESPONSES) {
     return claudeMessageToResponses(responseBody, body, model, toolNameMap, customToolNames);
   }
-  const openai = targetFormat === FORMATS.OPENAI ? responseBody : providerBodyToOpenAI(responseBody, targetFormat, sourceFormat, customToolNames);
+  const openai = targetFormat === FORMATS.OPENAI ? responseBody : providerBodyToOpenAI(responseBody, targetFormat, sourceFormat, customToolNames, sessionId, model);
   if (sourceFormat === FORMATS.OPENAI_RESPONSES && openai?.choices) {
     return openAICompletionToResponses(openai, customToolNames);
   }
@@ -55,7 +58,7 @@ export function translateNonStreamingResponse(responseBody, targetFormat, source
  * Translate a non-streaming response body from a non-OpenAI provider format to
  * OpenAI Chat Completions.
  */
-function providerBodyToOpenAI(responseBody, targetFormat, sourceFormat, customToolNames = null) {
+function providerBodyToOpenAI(responseBody, targetFormat, sourceFormat, customToolNames = null, sessionId = null, model = null) {
 
   // Provider responded in OpenAI Responses API shape
   if (targetFormat === FORMATS.OPENAI_RESPONSES) {
@@ -74,16 +77,28 @@ function providerBodyToOpenAI(responseBody, targetFormat, sourceFormat, customTo
     const candidate = response.candidates[0];
     const content = candidate.content;
     const usage = response.usageMetadata || responseBody.usageMetadata;
+    const resolvedModel = response.modelVersion || model || "gemini";
     let textContent = "", reasoningContent = "";
     const toolCalls = [];
+    let pendingThoughtSignature = null;
 
     if (content?.parts) {
       for (const part of content.parts) {
+        const partSig = part.thoughtSignature || part.thought_signature;
+        if (typeof partSig === "string" && partSig) {
+          pendingThoughtSignature = partSig;
+        }
         if (part.thought === true && part.text) reasoningContent += part.text;
         else if (part.text !== undefined) textContent += part.text;
         if (part.functionCall) {
+          const callId = part.functionCall.id || `call_${part.functionCall.name}_${Date.now()}_${toolCalls.length}`;
+          const sig = (typeof partSig === "string" && partSig) ? partSig : pendingThoughtSignature;
+          if (sig) {
+            storeGeminiThoughtSignature(callId, sig, sessionId, resolvedModel);
+            pendingThoughtSignature = null;
+          }
           toolCalls.push({
-            id: `call_${part.functionCall.name}_${Date.now()}_${toolCalls.length}`,
+            id: callId,
             type: "function",
             function: { name: part.functionCall.name, arguments: JSON.stringify(part.functionCall.args || {}) }
           });
@@ -103,26 +118,20 @@ function providerBodyToOpenAI(responseBody, targetFormat, sourceFormat, customTo
     if (toolCalls.length > 0) message.tool_calls = toolCalls;
     if (!message.content && !message.tool_calls) message.content = "";
 
-    let finishReason = (candidate.finishReason || "stop").toLowerCase();
+    let finishReason = toOpenAIFinish(candidate.finishReason || "STOP", "gemini");
     if (finishReason === "stop" && toolCalls.length > 0) finishReason = "tool_calls";
 
     const result = {
       id: `chatcmpl-${response.responseId || Date.now()}`,
       object: "chat.completion",
       created: Math.floor(new Date(response.createTime || Date.now()).getTime() / 1000),
-      model: response.modelVersion || "gemini",
+      model: resolvedModel,
       choices: [{ index: 0, message, finish_reason: finishReason }]
     };
 
-    if (usage) {
-      result.usage = {
-        prompt_tokens: (usage.promptTokenCount || 0) + (usage.thoughtsTokenCount || 0),
-        completion_tokens: usage.candidatesTokenCount || 0,
-        total_tokens: usage.totalTokenCount || 0
-      };
-      if (usage.thoughtsTokenCount > 0) {
-        result.usage.completion_tokens_details = { reasoning_tokens: usage.thoughtsTokenCount };
-      }
+    const openAIUsage = toOpenAIUsage(usage, "gemini");
+    if (openAIUsage) {
+      result.usage = openAIUsage;
     }
     if (sourceFormat === FORMATS.CLAUDE) {
       return openAICompletionToClaudeMessage(result);
@@ -210,7 +219,7 @@ function providerBodyToOpenAI(responseBody, targetFormat, sourceFormat, customTo
 /**
  * Handle non-streaming response from provider.
  */
-export async function handleNonStreamingResponse({ providerResponse, provider, model, sourceFormat, targetFormat, body, stream, translatedBody, finalBody, requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess, reqLogger, toolNameMap, customToolNames, trackDone, appendLog, pxpipe, reqTag, log }) {
+export async function handleNonStreamingResponse({ providerResponse, provider, model, sourceFormat, targetFormat, body, stream, translatedBody, finalBody, requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess, reqLogger, toolNameMap, customToolNames, trackDone, appendLog, pxpipe, reqTag, log, credentials }) {
   trackDone();
   const contentType = providerResponse.headers.get("content-type") || "";
   const directClaudeResponses = targetFormat === FORMATS.CLAUDE && sourceFormat === FORMATS.OPENAI_RESPONSES;
@@ -296,8 +305,9 @@ export async function handleNonStreamingResponse({ providerResponse, provider, m
   saveUsageStats({ provider, model, tokens: usage, connectionId, apiKey, endpoint: clientRawRequest?.endpoint, silent: true });
   if (log?.line) log.line(reqTag, "📊", formatDoneLine({ usage, latency: { total: Date.now() - requestStartTime } }));
 
+  const sessionId = credentials?._clientSessionId || translatedBody?.request?.sessionId || null;
   const translatedResponse = directResponse ?? (needsTranslation(targetFormat, sourceFormat)
-    ? translateNonStreamingResponse(responseBody, targetFormat, sourceFormat, customToolNames)
+    ? translateNonStreamingResponse(responseBody, targetFormat, sourceFormat, customToolNames, body, model, toolNameMap, sessionId)
     : responseBody);
   const isClaudeMessageResponse = sourceFormat === FORMATS.CLAUDE && translatedResponse?.type === "message";
   // Drop signature-less thinking blocks when the Claude client never enabled

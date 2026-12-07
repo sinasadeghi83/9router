@@ -99,6 +99,7 @@ export function createSSEStream(options = {}) {
   const state = mode === STREAM_MODE.TRANSLATE
     ? { ...initState(sourceFormat), provider, toolNameMap, customToolNames: new Set(customToolNames || []), model, sessionId: credentials?._clientSessionId || null,
         clientWantsThinking,
+        suppressReasoningSummary: sourceFormat === FORMATS.OPENAI_RESPONSES && body?.reasoning?.summary === "none",
         // Which upstream format this stream came from. A response translator can be
         // reached either directly (target === its registered source) or as the second
         // hop of a pivot, and on the terminal null chunk the pivot drops it — so a
@@ -433,9 +434,10 @@ export function createSSEStream(options = {}) {
           accumulatedThinking += parsed.choices[0].delta.reasoning_content;
         }
         
-        // Gemini format
-        if (parsed.candidates?.[0]?.content?.parts) {
-          for (const part of parsed.candidates[0].content.parts) {
+        // Gemini / Antigravity format (Antigravity wraps candidates under parsed.response)
+        const geminiParts = (parsed.response || parsed).candidates?.[0]?.content?.parts;
+        if (geminiParts) {
+          for (const part of geminiParts) {
             if (part.text && typeof part.text === "string") {
               totalContentLength += part.text.length;
               // Check if this is thinking content
@@ -480,6 +482,9 @@ export function createSSEStream(options = {}) {
         if (translated?.length > 0) {
           for (const item of translated) {
             if (item === null || item === undefined) continue;
+            if (sourceFormat === FORMATS.OPENAI && item?.choices?.[0]?.delta?._thought_signature !== undefined) {
+              delete item.choices[0].delta._thought_signature;
+            }
             // Filter empty chunks
             if (!hasValuableContent(item, sourceFormat)) {
               continue; // Skip this empty chunk

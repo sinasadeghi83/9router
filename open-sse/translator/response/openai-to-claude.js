@@ -50,6 +50,14 @@ function isValidPdfPagesArg(filePath, pages) {
 // Helper: stop thinking block if started
 function stopThinkingBlock(state, results) {
   if (!state.thinkingBlockStarted) return;
+  if (state.pendingThinkingSignature) {
+    results.push({
+      type: "content_block_delta",
+      index: state.thinkingBlockIndex,
+      delta: { type: "signature_delta", signature: state.pendingThinkingSignature }
+    });
+    state.pendingThinkingSignature = null;
+  }
   results.push({
     type: "content_block_stop",
     index: state.thinkingBlockIndex
@@ -70,7 +78,38 @@ function stopTextBlock(state, results) {
 
 // Convert OpenAI stream chunk to Claude format
 export function openaiToClaudeResponse(chunk, state) {
-  if (!chunk || !chunk.choices?.[0]) return null;
+  if (!chunk) {
+    if (!state?.messageStartSent || state.finishReasonSent) return null;
+    const results = [];
+    stopThinkingBlock(state, results);
+    stopTextBlock(state, results);
+    for (const [idx, toolInfo] of state.toolCalls) {
+      const buffered = state.toolArgBuffers?.get(idx);
+      if (buffered) {
+        const sanitized = sanitizeToolArgs(toolInfo.name, buffered);
+        results.push({
+          type: "content_block_delta",
+          index: toolInfo.blockIndex,
+          delta: { type: "input_json_delta", partial_json: sanitized }
+        });
+      }
+      results.push({
+        type: "content_block_stop",
+        index: toolInfo.blockIndex
+      });
+    }
+    state.finishReasonSent = true;
+    const stopReason = state.toolCalls.size > 0 ? "tool_use" : "max_tokens";
+    const finalUsage = state.usage || { input_tokens: 0, output_tokens: 0 };
+    results.push({
+      type: "message_delta",
+      delta: { stop_reason: stopReason },
+      usage: finalUsage
+    });
+    results.push({ type: "message_stop" });
+    return results;
+  }
+  if (!chunk.choices?.[0]) return null;
 
   const results = [];
   const choice = chunk.choices[0];
@@ -140,6 +179,9 @@ export function openaiToClaudeResponse(chunk, state) {
   // Drop when a Claude client never enabled thinking: emitting signature-less
   // thinking blocks leaks reasoning into the message or aborts before tool_use.
   // Undefined (non-Claude source or unknown) preserves legacy emit.
+  if (delta?._thought_signature && state?.clientWantsThinking !== false) {
+    state.pendingThinkingSignature = delta._thought_signature;
+  }
   const reasoningContent = extractReasoningText(delta);
   if (reasoningContent && state?.clientWantsThinking !== false) {
     stopTextBlock(state, results);
@@ -250,6 +292,7 @@ export function openaiToClaudeResponse(chunk, state) {
 
     // Mark finish for later usage injection in stream.js
     state.finishReason = choice.finish_reason;
+    state.finishReasonSent = true;
 
     // Use tracked usage (will be estimated in stream.js if not valid)
     const finalUsage = state.usage || { input_tokens: 0, output_tokens: 0 };

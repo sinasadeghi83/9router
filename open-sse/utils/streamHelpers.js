@@ -46,6 +46,7 @@ export function hasValuableContent(chunk, format) {
     return delta.content && delta.content !== "" ||
            delta.reasoning_content && delta.reasoning_content !== "" ||
            delta.tool_calls && delta.tool_calls.length > 0 ||
+           Array.isArray(delta.images) && delta.images.length > 0 ||
            chunk.choices[0].finish_reason ||
            delta.role;
   }
@@ -56,8 +57,9 @@ export function hasValuableContent(chunk, format) {
     const hasText = chunk.delta?.text && chunk.delta.text !== "";
     const hasThinking = chunk.delta?.thinking && chunk.delta.thinking !== "";
     const hasInputJson = chunk.delta?.partial_json && chunk.delta.partial_json !== "";
+    const hasSignature = chunk.delta?.signature && chunk.delta.signature !== "";
     
-    if (isContentBlockDelta && !hasText && !hasThinking && !hasInputJson) {
+    if (isContentBlockDelta && !hasText && !hasThinking && !hasInputJson && !hasSignature) {
       return false;
     }
     return true;

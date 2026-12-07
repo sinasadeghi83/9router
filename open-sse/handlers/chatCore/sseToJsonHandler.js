@@ -81,9 +81,13 @@ function chatCompletionToResponses(responseBody, customToolNames = null) {
     });
   }
 
+  const customSet = customToolNames instanceof Set
+    ? customToolNames
+    : (Array.isArray(customToolNames) ? new Set(customToolNames) : null);
+
   for (const tc of message.tool_calls || []) {
     const fn = tc.function || {};
-    const custom = customToolNames?.has(fn.name);
+    const custom = customSet?.has(fn.name);
     output.push({
       type: custom ? RESPONSES_ITEM.CUSTOM_TOOL_CALL : RESPONSES_ITEM.FUNCTION_CALL,
       id: `${custom ? "ctc" : "fc"}_${tc.id || ""}`,

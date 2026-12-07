@@ -37,13 +37,13 @@ export function openAICompletionToClaudeMessage(responseBody) {
   if (content.length === 0) content.push({ type: "text", text: "" });
 
   const usage = responseBody.usage || {};
+  const cacheRead = usage.cache_read_input_tokens || usage.cached_tokens || usage.prompt_tokens_details?.cached_tokens || 0;
+  const cacheCreate = usage.cache_creation_input_tokens || usage.prompt_tokens_details?.cache_creation_tokens || 0;
   const claudeUsage = {
     input_tokens: usage.prompt_tokens || usage.input_tokens || 0,
     output_tokens: usage.completion_tokens || usage.output_tokens || 0,
   };
-  const cacheRead = usage.cache_read_input_tokens || usage.cached_tokens || usage.prompt_tokens_details?.cached_tokens || 0;
   if (cacheRead > 0) claudeUsage.cache_read_input_tokens = cacheRead;
-  const cacheCreate = usage.cache_creation_input_tokens || usage.prompt_tokens_details?.cache_creation_tokens || 0;
   if (cacheCreate > 0) claudeUsage.cache_creation_input_tokens = cacheCreate;
 
   let msgId = String(responseBody.id || `msg_${Date.now()}`).replace(/^chatcmpl-/, "").replace(/^resp_/, "");
@@ -101,9 +101,13 @@ export function openAICompletionToResponses(responseBody, customToolNames = null
     });
   }
 
+  const customSet = customToolNames instanceof Set
+    ? customToolNames
+    : (Array.isArray(customToolNames) ? new Set(customToolNames) : null);
+
   for (const tc of message.tool_calls || []) {
     const fn = tc.function || {};
-    const custom = customToolNames?.has(fn.name);
+    const custom = customSet?.has(fn.name);
     output.push({
       type: custom ? RESPONSES_ITEM.CUSTOM_TOOL_CALL : RESPONSES_ITEM.FUNCTION_CALL,
       id: `${custom ? "ctc" : "fc"}_${tc.id || ""}`,
@@ -116,7 +120,14 @@ export function openAICompletionToResponses(responseBody, customToolNames = null
   }
 
   const usage = responseBody.usage || {};
-  const status = choice.finish_reason === "tool_calls" ? "completed" : (choice.finish_reason === "stop" ? "completed" : (choice.finish_reason || "completed"));
+  const isLength = choice.finish_reason === "length";
+  const isContentFilter = choice.finish_reason === "content_filter";
+  const isIncomplete = isLength || isContentFilter;
+  const status = isIncomplete ? "incomplete" : "completed";
+  const cachedTokens = usage.prompt_tokens_details?.cached_tokens ?? usage.input_tokens_details?.cached_tokens ?? usage.cached_tokens ?? 0;
+  const reasoningTokens = usage.completion_tokens_details?.reasoning_tokens ?? usage.output_tokens_details?.reasoning_tokens ?? usage.reasoning_tokens ?? 0;
+  const inTokens = usage.prompt_tokens ?? usage.input_tokens ?? 0;
+  const outTokens = usage.completion_tokens ?? usage.output_tokens ?? 0;
 
   return {
     id: `resp_${responseBody.id || ""}`.replace(/^resp_chatcmpl-/, "resp_"),
@@ -124,13 +135,16 @@ export function openAICompletionToResponses(responseBody, customToolNames = null
     created_at: responseBody.created || Math.floor(Date.now() / 1000),
     model: responseBody.model || "unknown",
     status,
+    ...(isIncomplete ? { incomplete_details: { reason: isContentFilter ? "content_filter" : "max_output_tokens" } } : {}),
     background: false,
     error: null,
     output,
     usage: {
-      input_tokens: usage.prompt_tokens || usage.input_tokens || 0,
-      output_tokens: usage.completion_tokens || usage.output_tokens || 0,
-      total_tokens: usage.total_tokens || (usage.prompt_tokens || 0) + (usage.completion_tokens || 0),
+      input_tokens: inTokens,
+      output_tokens: outTokens,
+      total_tokens: usage.total_tokens || (inTokens + outTokens),
+      ...(cachedTokens > 0 ? { input_tokens_details: { cached_tokens: cachedTokens } } : {}),
+      ...(reasoningTokens > 0 ? { output_tokens_details: { reasoning_tokens: reasoningTokens } } : {}),
     },
   };
 }

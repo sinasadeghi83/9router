@@ -43,7 +43,14 @@ export function geminiToOpenAIResponse(chunk, state) {
   
   // Handle Antigravity wrapper
   const response = chunk.response || chunk;
-  if (!response || !response.candidates?.[0]) return null;
+  if (!response) return null;
+
+  // Extract usageMetadata even on trailing usage-only chunks without candidates
+  const usageMeta = response.usageMetadata || chunk.usageMetadata;
+  const geminiUsage = toOpenAIUsage(usageMeta, "gemini");
+  if (geminiUsage) state.usage = geminiUsage;
+
+  if (!response.candidates?.[0]) return null;
 
   const results = [];
   const candidate = response.candidates[0];
@@ -74,15 +81,25 @@ export function geminiToOpenAIResponse(chunk, state) {
 
         // Standalone thoughtSignature part (no text, no functionCall): keep pending for next functionCall
         if (!hasTextContent && !hasFunctionCall) {
+          if (state.emittedThought) {
+            state.emittedThought = false;
+            results.push(buildChunk(chunkMeta(state), { _thought_signature: hasThoughtSig }, null));
+          }
           continue;
         }
 
         if (hasTextContent) {
-          results.push(buildChunk(
-            chunkMeta(state),
-            isThought ? reasoningDelta(part.text) : { content: part.text },
-            null
-          ));
+          const delta = isThought ? reasoningDelta(part.text) : { content: part.text };
+          if (isThought) {
+            state.emittedThought = true;
+            if (typeof hasThoughtSig === "string") {
+              delta._thought_signature = hasThoughtSig;
+              state.emittedThought = false;
+            }
+          } else {
+            state.emittedThought = false;
+          }
+          results.push(buildChunk(chunkMeta(state), delta, null));
         }
 
         if (hasFunctionCall) {
@@ -97,6 +114,7 @@ export function geminiToOpenAIResponse(chunk, state) {
       // can also stream thought parts without a signature; those must not be
       // surfaced as normal assistant content in OpenAI-compatible clients.
       if (part.text !== undefined && part.text !== "") {
+        state.emittedThought = isThought;
         results.push(buildChunk(
           chunkMeta(state),
           isThought ? reasoningDelta(part.text) : { content: part.text },
@@ -128,11 +146,6 @@ export function geminiToOpenAIResponse(chunk, state) {
       }
     }
   }
-
-  // Usage metadata - extract before finish reason so we can include it
-  const usageMeta = response.usageMetadata || chunk.usageMetadata;
-  const geminiUsage = toOpenAIUsage(usageMeta, "gemini");
-  if (geminiUsage) state.usage = geminiUsage;
 
   // Finish reason - include usage in final chunk
   if (candidate.finishReason) {
