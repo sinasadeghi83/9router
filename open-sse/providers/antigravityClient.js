@@ -27,10 +27,15 @@ import { dbg } from "../utils/debugLog.js";
 
 const DEFAULT_TIMEOUT_MS = 300000;
 const TRANSPORT_CACHE_MAX = 8;
+const TLS_ECDH_CURVE = process.env.NINEROUTER_TLS_ECDH_CURVE || "X25519:P-256:P-384";
+const EYEBALLS_CONNECT = { autoSelectFamily: true, autoSelectFamilyAttemptTimeout: 250 };
+const HTTP_PROXY_PROTOCOLS = new Set(["http:", "https:"]);
+const SOCKS_PROXY_PROTOCOLS = new Set(["socks4:", "socks4a:", "socks5:", "socks5h:"]);
 
 // Direct transports are pinned to a hostname+IP pair (MITM DNS bypass), so the
 // cache key has three dimensions. "" is the unpinned direct transport.
 const transports = new Map();
+const fallbackDispatchers = new Map();
 
 // wreq's HTTP/1 writer may reject hop-by-hop headers. If it does, the request is
 // retried once without Connection and the transport keeps closing sockets
@@ -96,7 +101,8 @@ function isConnectionHeaderRejection(error) {
 async function loadWreq() {
   try {
     return await loadRuntimeDep("wreq-js");
-  } catch {
+  } catch (error) {
+    dbg("ANTIGRAVITY", `wreq-js unavailable (${error?.message || error}); using fallback transport`);
     return null;
   }
 }
@@ -132,10 +138,38 @@ async function getTransport(wreq, params) {
   return transports.get(key);
 }
 
+function closeFallbackDispatcher(dispatcher) {
+  try {
+    if (typeof dispatcher?.close === "function") {
+      Promise.resolve(dispatcher.close()).catch(() => {});
+    } else if (typeof dispatcher?.destroy === "function") {
+      dispatcher.destroy();
+    }
+  } catch {
+    // ignore cleanup failures
+  }
+}
+
+function getFallbackDispatcher(key, factory) {
+  if (!fallbackDispatchers.has(key)) {
+    if (fallbackDispatchers.size >= TRANSPORT_CACHE_MAX) {
+      const oldestKey = fallbackDispatchers.keys().next().value;
+      const oldest = fallbackDispatchers.get(oldestKey);
+      fallbackDispatchers.delete(oldestKey);
+      closeFallbackDispatcher(oldest);
+    }
+    fallbackDispatchers.set(key, factory());
+  }
+  return fallbackDispatchers.get(key);
+}
+
 export function resetAntigravityTransports() {
   const pending = [...transports.values()];
   transports.clear();
   for (const promise of pending) promise?.then?.((transport) => transport.close?.()).catch(() => {});
+  const dispatchers = [...fallbackDispatchers.values()];
+  fallbackDispatchers.clear();
+  for (const dispatcher of dispatchers) closeFallbackDispatcher(dispatcher);
 }
 
 function toResponse(res, proxyUrl) {
@@ -147,20 +181,139 @@ function toResponse(res, proxyUrl) {
   // header: Google must not see anything the client does not send.
   const label = proxyLabel(proxyUrl);
   if (label) headers.set("x-9r-proxy-via", label);
-  return new Response(res.body, {
+  const body = res.status === 204 || res.status === 304 ? null : res.body;
+  return new Response(body, {
     status: res.status,
     statusText: res.statusText,
     headers,
   });
 }
 
-async function fallbackFetch(url, options, proxyUrl) {
-  if (proxyUrl) {
-    throw new Error("The Antigravity transport requires its native runtime for proxy requests.");
+async function socksFallbackFetch(url, options, proxyUrl, cacheKey) {
+  const socksMod = await import("socks-proxy-agent");
+  const SocksProxyAgent = socksMod.SocksProxyAgent || socksMod.default?.SocksProxyAgent || socksMod.default;
+  if (typeof SocksProxyAgent !== "function") {
+    throw new Error("The Antigravity SOCKS proxy fallback requires socks-proxy-agent.");
   }
-  const { fetch } = await import("undici");
-  dbg("ANTIGRAVITY", "wreq-js unavailable: falling back to undici (header order/TLS profile degraded)");
-  return fetch(url, options);
+
+  const target = new URL(typeof url === "string" ? url : url.toString());
+  const protoMod = target.protocol === "http:" ? await import("node:http") : await import("node:https");
+  const lib = protoMod.default ?? protoMod;
+  const { Readable } = await import("node:stream");
+
+  const agent = getFallbackDispatcher(cacheKey, () => new SocksProxyAgent(proxyUrl));
+  const body = options.body;
+  const timeoutMs = options.timeoutMs || DEFAULT_TIMEOUT_MS;
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const signal = options.signal;
+    const onAbort = () => {
+      const abortErr = signal?.reason instanceof Error
+        ? signal.reason
+        : new Error(String(signal?.reason || "aborted"));
+      req.destroy(abortErr);
+    };
+    const cleanup = () => {
+      if (signal) signal.removeEventListener("abort", onAbort);
+    };
+
+    const req = lib.request(
+      target,
+      {
+        method: options.method || "POST",
+        agent,
+        headers: options.headers || {},
+        timeout: timeoutMs,
+        ...(target.protocol === "https:" ? { ecdhCurve: TLS_ECDH_CURVE } : {}),
+      },
+      (res) => {
+        if (settled) return;
+        settled = true;
+        res.once("close", cleanup);
+        const resHeaders = new Headers();
+        for (const [name, value] of Object.entries(res.headers || {})) {
+          if (Array.isArray(value)) {
+            for (const entry of value) resHeaders.append(name, String(entry));
+          } else if (value !== undefined && value !== null) {
+            resHeaders.set(name, String(value));
+          }
+        }
+        resolve(toResponse({
+          status: res.statusCode || 200,
+          statusText: res.statusMessage || "",
+          headers: resHeaders,
+          body: Readable.toWeb(res),
+        }, proxyUrl));
+      }
+    );
+
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+
+    req.on("timeout", () => req.destroy(new Error("Antigravity SOCKS proxy request timed out")));
+    req.on("error", (error) => {
+      cleanup();
+      if (!settled) {
+        settled = true;
+        reject(error);
+      }
+    });
+
+    if (body !== undefined && body !== null) {
+      req.write(body);
+    }
+    req.end();
+  });
+}
+
+async function fallbackFetch(url, options, proxyUrl) {
+  const { timeoutMs, ...restOptions } = options || {};
+  const signal = restOptions.signal
+    || (timeoutMs && typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(timeoutMs) : undefined);
+  const fetchOptions = { ...restOptions, ...(signal ? { signal } : {}) };
+
+  if (!proxyUrl) {
+    const { fetch } = await import("undici");
+    dbg("ANTIGRAVITY", "wreq-js unavailable: falling back to undici (header order/TLS profile degraded)");
+    return fetch(url, fetchOptions);
+  }
+
+  let parsedProxy;
+  try {
+    parsedProxy = new URL(String(proxyUrl));
+  } catch {
+    throw new Error("Invalid proxy URL for Antigravity fallback transport.");
+  }
+
+  const normalizedProxy = String(proxyUrl);
+  const cacheKey = createHash("sha256").update(normalizedProxy).digest("hex");
+  dbg("ANTIGRAVITY", "wreq-js unavailable: falling back to proxied transport (header order/TLS profile degraded)");
+
+  if (HTTP_PROXY_PROTOCOLS.has(parsedProxy.protocol)) {
+    const { fetch, ProxyAgent } = await import("undici");
+    if (typeof ProxyAgent !== "function") {
+      throw new Error("The Antigravity proxy fallback requires undici ProxyAgent.");
+    }
+    const dispatcher = getFallbackDispatcher(cacheKey, () => new ProxyAgent({
+      uri: normalizedProxy,
+      connect: EYEBALLS_CONNECT,
+      requestTls: { ecdhCurve: TLS_ECDH_CURVE },
+    }));
+    const res = await fetch(url, { ...fetchOptions, dispatcher });
+    return toResponse(res, normalizedProxy);
+  }
+
+  if (SOCKS_PROXY_PROTOCOLS.has(parsedProxy.protocol)) {
+    return socksFallbackFetch(url, { ...restOptions, timeoutMs }, normalizedProxy, cacheKey);
+  }
+
+  throw new Error(`Unsupported proxy protocol for Antigravity fallback transport: ${parsedProxy.protocol}`);
 }
 
 async function sendWithWreq({ wreq, url, target, headers, body, method, signal, timeoutMs, proxyUrl, resolvedIp, ephemeral }) {
@@ -223,6 +376,7 @@ export async function antigravityDirectFetch(url, options = {}, proxyUrl = "") {
       headers: headersToObject(sendConnectionHeader ? headers : withoutConnectionHeader(headers)),
       body: body === null ? undefined : body,
       signal: options.signal,
+      timeoutMs: options.timeoutMs,
     }, proxyUrl);
   }
 
@@ -264,6 +418,7 @@ export async function antigravityOAuthDirectFetch(url, options = {}, proxyUrl = 
       headers: headersToObject(sendConnectionHeader ? headers : withoutConnectionHeader(headers)),
       body: formBody,
       signal: options.signal,
+      timeoutMs: options.timeoutMs,
     }, proxyUrl);
   }
 
@@ -298,6 +453,7 @@ export async function antigravityAcpUserInfo(accessToken, options = {}) {
         method: "GET",
         headers: headersToObject(sendConnectionHeader ? headers : withoutConnectionHeader(headers)),
         signal: init.signal,
+        timeoutMs: options.timeoutMs,
       }, proxyUrl);
     }
     const res = await sendWithWreq({

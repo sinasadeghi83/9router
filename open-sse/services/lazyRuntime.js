@@ -46,7 +46,7 @@ function npmInstall(pkg, version) {
     fs.writeFileSync(manifest, JSON.stringify({ name: "9router-runtime", private: true }, null, 2));
   }
   const npm = process.platform === "win32" ? "npm.cmd" : "npm";
-  const args = ["install", "--no-audit", "--no-fund", "--prefer-online", `${pkg}@${version}`];
+  const args = ["install", "--global=false", "--no-audit", "--no-fund", "--prefer-online", `${pkg}@${version}`];
   return new Promise((resolve) => {
     const child = spawn(npm, args, { cwd, stdio: ["ignore", "pipe", "pipe"], shell: process.platform === "win32" });
     let stderr = "";
