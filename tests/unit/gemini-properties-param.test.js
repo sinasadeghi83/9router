@@ -1,23 +1,31 @@
 /**
  * Regression test for #4306
  *
- * OpenAI→Gemini tool schema conversion fails with 400 INVALID_ARGUMENT when a
- * tool parameter is named "properties". Gemini's wire format uses "properties"
- * as the keyword for object sub-schemas; a parameter with that exact name
- * collides with the keyword and causes the API to reject the request.
+ * OpenAI→Gemini tool schema conversion rejected tools whose parameters included
+ * one literally named "properties" — real MCP servers such as Notion
+ * (notion-create-pages, notion-update-page) and Atlassian (getJiraIssue) hit it.
  *
- * Fix: rename any property called "properties" to "properties_" recursively
- * inside cleanJSONSchemaForAntigravity, updating required arrays to match.
+ * Root cause: the sanitizer walked every nested object as if it were a Schema
+ * node, so the key "properties" inside a property map was mistaken for the
+ * schema keyword and the whole map was dropped. An earlier workaround renamed
+ * the parameter to "properties_" (and patched the parallel `required` array),
+ * which broke MCP argument names: the tool function still expects
+ * `properties`, so the model's argument was silently lost.
  *
- * Affects real MCP servers: Notion (notion-create-pages, notion-update-page)
- * and Atlassian (getJiraIssue).
+ * Fix: walk Schema nodes and their property maps separately (`forEachSubschema`)
+ * and let the Gemini proto-field whitelist prune only unknown schema fields. A
+ * parameter named `properties` is a key in a property map, so it survives intact
+ * — neither dropped nor renamed — at the top level, inside nested objects and
+ * inside array items, while the real `properties` keyword is still removed
+ * whenever the node is not an object schema.
  */
 
 import { describe, it, expect } from "vitest";
 import { cleanJSONSchemaForAntigravity } from "../../open-sse/translator/formats/gemini.js";
+import { openaiToGeminiRequest } from "../../open-sse/translator/request/openai-to-gemini.js";
 
 describe("cleanJSONSchemaForAntigravity — 'properties' parameter name (#4306)", () => {
-  it("renames a top-level parameter named 'properties'", () => {
+  it("preserves a required top-level parameter named 'properties'", () => {
     const schema = {
       type: "object",
       properties: {
@@ -27,14 +35,15 @@ describe("cleanJSONSchemaForAntigravity — 'properties' parameter name (#4306)"
       required: ["a", "properties"]
     };
     const result = cleanJSONSchemaForAntigravity(structuredClone(schema));
-    expect(result.properties).not.toHaveProperty("properties");
-    expect(result.properties).toHaveProperty("properties_");
-    expect(result.required).not.toContain("properties");
-    expect(result.required).toContain("properties_");
-    expect(result.properties["a"]).toBeDefined();
+    expect(result.properties).toHaveProperty("properties");
+    expect(result.properties).not.toHaveProperty("properties_");
+    expect(result.required).toContain("properties");
+    expect(result.required).not.toContain("properties_");
+    expect(result.properties.a).toEqual({ type: "string" });
+    expect(result.properties.properties).toEqual({ type: "array", items: { type: "string" } });
   });
 
-  it("renames 'properties' in a nested object property", () => {
+  it("preserves 'properties' inside a nested object property", () => {
     const schema = {
       type: "object",
       properties: {
@@ -49,14 +58,36 @@ describe("cleanJSONSchemaForAntigravity — 'properties' parameter name (#4306)"
       }
     };
     const result = cleanJSONSchemaForAntigravity(structuredClone(schema));
-    const outer = result.properties["outer"];
-    expect(outer.properties).not.toHaveProperty("properties");
-    expect(outer.properties).toHaveProperty("properties_");
-    expect(outer.required).not.toContain("properties");
-    expect(outer.required).toContain("properties_");
+    const outer = result.properties.outer;
+    expect(outer.properties).toHaveProperty("properties");
+    expect(outer.properties).not.toHaveProperty("properties_");
+    expect(outer.required).toEqual(["properties"]);
+    expect(outer.properties.other).toEqual({ type: "number" });
   });
 
-  it("does not rename 'properties' keyword itself (the object sub-schema map)", () => {
+  it("preserves 'properties' inside array item schemas", () => {
+    const schema = {
+      type: "object",
+      properties: {
+        entries: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: { properties: { type: "object", properties: { x: { type: "string" } } } },
+            required: ["properties"]
+          }
+        }
+      }
+    };
+    const result = cleanJSONSchemaForAntigravity(structuredClone(schema));
+    const items = result.properties.entries.items;
+    expect(items.properties).toHaveProperty("properties");
+    expect(items.properties).not.toHaveProperty("properties_");
+    expect(items.required).toEqual(["properties"]);
+    expect(items.properties.properties.properties).toHaveProperty("x");
+  });
+
+  it("does not rename the 'properties' keyword itself (the object sub-schema map)", () => {
     const schema = {
       type: "object",
       properties: {
@@ -64,16 +95,29 @@ describe("cleanJSONSchemaForAntigravity — 'properties' parameter name (#4306)"
       }
     };
     const result = cleanJSONSchemaForAntigravity(structuredClone(schema));
-    // The top-level 'properties' keyword must still exist
+    // The top-level 'properties' keyword must still exist and stay a map of schemas
     expect(result).toHaveProperty("properties");
     expect(result.properties).toHaveProperty("name");
+    expect(result).not.toHaveProperty("properties_");
   });
 
-  it("leaves schemas with no 'properties' parameter untouched", () => {
-    // NOTE: avoid using "title" as a property name here — it is listed in
-    // UNSUPPORTED_SCHEMA_CONSTRAINTS and removed from every schema node by
-    // removeUnsupportedKeywords (it's a JSON Schema annotation keyword).
-    // Use unambiguous names instead.
+  it("keeps an optional parameter named 'properties' without inventing required entries", () => {
+    const schema = {
+      type: "object",
+      properties: {
+        properties: { type: "object", properties: { x: { type: "string" } } },
+        other: { type: "string" }
+      }
+      // no required array
+    };
+    const result = cleanJSONSchemaForAntigravity(structuredClone(schema));
+    expect(result.properties).toHaveProperty("properties");
+    expect(result.properties).not.toHaveProperty("properties_");
+    expect(result.properties.properties.properties).toHaveProperty("x");
+    expect(result.required).toBeUndefined();
+  });
+
+  it("keeps schemas with no 'properties' parameter untouched", () => {
     const schema = {
       type: "object",
       properties: {
@@ -85,24 +129,36 @@ describe("cleanJSONSchemaForAntigravity — 'properties' parameter name (#4306)"
     const result = cleanJSONSchemaForAntigravity(structuredClone(schema));
     expect(result.properties).toHaveProperty("name");
     expect(result.properties).toHaveProperty("count");
-    expect(result.required).toContain("name");
+    expect(result.required).toEqual(["name"]);
   });
 
-  it("handles 'properties' as optional (not in required)", () => {
-    const schema = {
-      type: "object",
-      properties: {
-        properties: { type: "object" },
-        other: { type: "string" }
-      }
-      // no required array
-    };
-    const result = cleanJSONSchemaForAntigravity(structuredClone(schema));
-    expect(result.properties).not.toHaveProperty("properties");
-    expect(result.properties).toHaveProperty("properties_");
-    // required should not have been added
-    if (result.required) {
-      expect(result.required).not.toContain("properties");
-    }
+  it("keeps the MCP argument name end-to-end in a Gemini function declaration", () => {
+    const request = openaiToGeminiRequest("gemini-3-flash", {
+      messages: [{ role: "user", content: "Create a page" }],
+      tools: [{
+        type: "function",
+        function: {
+          name: "notion_create_pages",
+          parameters: {
+            type: "object",
+            properties: {
+              parent: { type: "string" },
+              properties: {
+                type: "object",
+                properties: { title: { type: "array", items: { type: "object" } } }
+              }
+            },
+            required: ["parent", "properties"]
+          }
+        }
+      }]
+    }, false);
+
+    const [decl] = request.tools[0].functionDeclarations;
+    expect(decl.parameters.properties).toHaveProperty("properties");
+    expect(decl.parameters.properties).not.toHaveProperty("properties_");
+    expect(decl.parameters.required).toEqual(["parent", "properties"]);
+    // The nested "title" parameter name survives even though "title" is a pruned keyword
+    expect(decl.parameters.properties.properties.properties).toHaveProperty("title");
   });
 });
