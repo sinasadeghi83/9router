@@ -1,3 +1,23 @@
+# v0.5.131 (2026-12-07)
+
+## Features
+- **Dashboard & providers**: added OAuth Reconnect UI, Azure deployment pool UI/executor, OpenCode Go Jev System One, Azure/catalog `/v1/models` wiring, GLM-5.4 capability/Command Code model seeding, and NVIDIA `minimax-m3.1-flash`.
+- **RTK**: added upstream-safe normalization, exempted `Read` results, and added verbatim pytest and go test filters.
+
+## Fixes
+- **Antigravity translation paths (Responses, Chat Completions, Anthropic Messages)**:
+  - Unified Claude-on-Antigravity and Gemini-on-Antigravity request translation onto the CloudCode Gemini envelope, preserving Responses `input` payloads, multiple `system`/`developer` messages, sampling parameters, Claude-on-AG structured output system instructions, `googleSearch` tool groups, and translator `toolConfig`.
+  - Added stateless Responses request validation rejecting `previous_response_id`, `conversation`, `background: true`, `store: true`, and `item_reference` with HTTP 400 while permitting `store: false`, `input: ""`, and incomplete/empty-name `function_call` items.
+  - Extended remote image prefetching (`openai-responses` inputs and tool outputs, `claude` tool results), PDF/document/audio/image media mapping, multimodal tool results, `is_error` handling, single-wrapped `functionResponse.response`, and `_toolNameMap` / `_customToolNames` propagation across pivot hops.
+  - Honored `reasoning.summary: "none"` to omit `includeThoughts` and suppress Responses `reasoning` output items; added PDF capabilities for Gemini 2.5/3/4 and `none`/`off` + budget-based upstream tier resolution.
+  - Fixed streaming `response.candidates` unwrapping, `_thought_signature` stripping on OpenAI Chat outputs, `delta.images` and `signature_delta` retention, trailing `usageMetadata` extraction, monotonic Responses `output_index`, `response.incomplete`, literal `<think>` passthrough, and EOF flushing.
+  - Fixed non-streaming `toOpenAIUsage`/`toOpenAIFinish`, `functionCall.id` + `thoughtSignature` persistence, `customToolNames` `Set`/`Array` normalization, `incomplete_details`, and `total_tokens` retention for Responses usage.
+- **Antigravity runtime & prompt hygiene**: added 429 guard, readiness peek, cold signature restore, inline text attachment preservation, and Gemini tool schema proto whitelist.
+- **Provider & stream fixes**: sent same-origin auth headers on ChatGPT Web image downloads, recovered Codex/auth usage locks and SSE startup failover, kept native Claude Code tool names and OAuth shaping, synced pricing/catalog limits, handled unreported Ollama Cloud quota limits and NDJSON stream exemption, migrated Firecrawl scrape to v2, updated CLI default Sonnet to `claude-sonnet-5-5`, and applied Kiro/NVIDIA/CodeBuddy/MiniMax/Zed/TLS fixes.
+
+## Tests
+- Added `tests/translator/antigravity-translation-paths.test.js` (16 cases covering all 3 input formats × Gemini-on-AG and Claude-on-AG across request, streaming, and non-streaming paths), flipped resolved `it.fails` cases in translator bug suites, and added RTK pytest/go-test edge-case coverage.
+
 # v0.5.130 (2026-11-30)
 
 ## Fixes
