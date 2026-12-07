@@ -6,6 +6,7 @@
 
 import { randomUUID } from "node:crypto";
 import { SENTINEL_HEADERS, fetchSentinelHeaders } from "./sentinel.js";
+import { assertPublicUrlResolved } from "../../../src/shared/utils/ssrfGuard.js";
 
 const MAX_SSE_BYTES = 16 * 1024 * 1024;
 const MAX_CONVERSATION_BYTES = 32 * 1024 * 1024;
@@ -14,6 +15,8 @@ const POLL_INITIAL_WAIT_MS = 5000;
 const POLL_INTERVAL_MS = 5000;
 const POLL_TIMEOUT_MS = 240000;
 const DOWNLOAD_TIMEOUT_MS = 90000;
+const MAX_DOWNLOAD_REDIRECTS = 5;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const CONTENT_POLICY_RE =
   /(content policy|violat(?:es|ed|ion)|can't create|cannot create|i can't generate|i cannot generate|not able to create|unable to create|safety)/i;
 
@@ -233,15 +236,74 @@ async function pollConversationImages(ctx, conversationId, initial, { signal, lo
   throw new ChatGptWebImageError("ChatGPT image generation timed out", 504);
 }
 
-async function downloadUrl(url, signal) {
-  const res = await fetchWithTimeout(url, {}, DOWNLOAD_TIMEOUT_MS, signal);
-  if (!res.ok) return null;
-  const buffer = Buffer.from(await res.arrayBuffer());
-  if (!buffer.length) return null;
-  return {
-    b64: buffer.toString("base64"),
-    mime: (res.headers.get("content-type") || "image/png").split(";")[0],
-  };
+/** Parse a URL, returning null instead of throwing. */
+function parseUrl(value, base) {
+  try {
+    return new URL(value, base || undefined);
+  } catch {
+    return null;
+  }
+}
+
+const isHttpUrl = (parsed) => parsed?.protocol === "http:" || parsed?.protocol === "https:";
+
+// Download one generated file.
+//
+// The attachment endpoint hands back a chatgpt.com file URL that only answers
+// with the session headers (a bare fetch gets 403), so `headers` must be
+// forwarded — but ONLY to the origin they belong to. Session credentials
+// (Authorization, Cookie, sentinel tokens) are scoped to `baseUrl`'s origin:
+// every off-origin hop (a CDN link, a signed URL, a redirect out of the
+// origin) is fetched bare AND SSRF-validated first, so neither a malicious
+// `download_url` nor a 30x can exfiltrate the token or reach an internal
+// address. Redirects are followed manually and bounded.
+export async function downloadUrl(url, signal, { baseUrl, headers } = {}) {
+  const base = parseUrl(baseUrl);
+  const baseOrigin = base?.origin || null;
+
+  let currentUrl = parseUrl(url, baseUrl);
+  if (!isHttpUrl(currentUrl)) return null;
+
+  for (let hop = 0; ; hop++) {
+    const isSameOrigin = Boolean(baseOrigin) && currentUrl.origin === baseOrigin;
+
+    // Off-origin targets are never trusted: private/loopback/metadata hosts
+    // (literal or reached via DNS) are blocked before any bytes are requested.
+    if (!isSameOrigin) {
+      try {
+        await assertPublicUrlResolved(currentUrl.toString());
+      } catch {
+        return null;
+      }
+    }
+
+    const res = await fetchWithTimeout(
+      currentUrl.toString(),
+      { ...(isSameOrigin && headers ? { headers } : {}), redirect: "manual" },
+      DOWNLOAD_TIMEOUT_MS,
+      signal
+    ).catch((error) => {
+      if (signal?.aborted) throw error;
+      return null;
+    });
+    if (!res) return null;
+
+    const location = REDIRECT_STATUSES.has(res.status) ? res.headers.get("location") : null;
+    if (!location) {
+      if (!res.ok) return null;
+      const buffer = Buffer.from(await res.arrayBuffer());
+      if (!buffer.length) return null;
+      return {
+        b64: buffer.toString("base64"),
+        mime: (res.headers.get("content-type") || "image/png").split(";")[0],
+      };
+    }
+
+    if (hop >= MAX_DOWNLOAD_REDIRECTS) return null;
+    const nextUrl = parseUrl(location, currentUrl);
+    if (!isHttpUrl(nextUrl)) return null;
+    currentUrl = nextUrl;
+  }
 }
 
 /** Resolve one generated id into { b64, mime }. */
@@ -255,7 +317,7 @@ async function downloadGeneratedImage(ctx, conversationId, { fileIds, sedimentId
     const body = await res.json().catch(() => null);
     const url = body?.download_url || body?.url || "";
     if (!url) continue;
-    const media = await downloadUrl(url, signal);
+    const media = await downloadUrl(url, signal, { baseUrl: ctx.baseUrl, headers: authHeaders(ctx) });
     if (media) return media;
   }
 
@@ -270,7 +332,7 @@ async function downloadGeneratedImage(ctx, conversationId, { fileIds, sedimentId
     const body = await res.json().catch(() => null);
     const url = body?.download_url || body?.url || "";
     if (!url) continue;
-    const media = await downloadUrl(url, signal);
+    const media = await downloadUrl(url, signal, { baseUrl: ctx.baseUrl, headers: authHeaders(ctx) });
     if (media) return media;
   }
 
