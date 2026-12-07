@@ -1,7 +1,7 @@
 import { detectFormat, getTargetFormat, resolveTransport } from "../services/provider.js";
 import { translateRequest } from "../translator/index.js";
 import { ResponsesToClaudeRequestError } from "../translator/request/responses-to-claude.js";
-import { AntigravityInlineDataError } from "../translator/errors.js";
+import { AntigravityInlineDataError, ResponsesRequestValidationError } from "../translator/errors.js";
 import { applyThinking, extractThinking, stripThinkingSuffix } from "../translator/concerns/thinkingUnified.js";
 import { FORMATS } from "../translator/formats.js";
 import { normalizeClaudePassthrough, anchorClaudeCache } from "../translator/formats/claude.js";
@@ -232,6 +232,9 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
       translatedBody = translateRequest(sourceFormat, targetFormat, upstreamModel, body, stream, credentials, provider, reqLogger, stripList, connectionId, clientTool);
     } catch (error) {
       if (error instanceof AntigravityInlineDataError) return createErrorResult(HTTP_STATUS.BAD_REQUEST, error.message);
+      if (error instanceof ResponsesRequestValidationError) {
+        return createErrorResult(HTTP_STATUS.BAD_REQUEST, error.message, null, null, error.param);
+      }
       if (!(error instanceof ResponsesToClaudeRequestError)) throw error;
       return createErrorResult(HTTP_STATUS.BAD_REQUEST, error.message, null, null, error.param);
     }
@@ -557,7 +560,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   const trackDone = () => trackPendingRequest(model, provider, connectionId, false);
 
   if (sourceFormat === FORMATS.OPENAI_RESPONSES && providerResponseFormat === FORMATS.CLAUDE && !clientRequestedStreaming) {
-    const result = await handleNonStreamingResponse({ ...sharedCtx, providerResponse, sourceFormat, targetFormat: providerResponseFormat, reqLogger, toolNameMap, customToolNames, trackDone, appendLog });
+    const result = await handleNonStreamingResponse({ ...sharedCtx, providerResponse, sourceFormat, targetFormat: providerResponseFormat, reqLogger, toolNameMap, customToolNames, trackDone, appendLog, credentials });
     streamController.handleComplete();
     return result;
   }
@@ -573,7 +576,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
 
   // True non-streaming response
   if (!stream) {
-    const result = await handleNonStreamingResponse({ ...sharedCtx, providerResponse, sourceFormat, targetFormat: providerResponseFormat, reqLogger, toolNameMap, customToolNames, trackDone, appendLog });
+    const result = await handleNonStreamingResponse({ ...sharedCtx, providerResponse, sourceFormat, targetFormat: providerResponseFormat, reqLogger, toolNameMap, customToolNames, trackDone, appendLog, credentials });
     streamController.handleComplete();
     return result;
   }

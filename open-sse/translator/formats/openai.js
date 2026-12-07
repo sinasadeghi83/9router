@@ -20,8 +20,14 @@ export function filterToOpenAIFormat(body, opts = {}) {
     // Normalize developer role to system (many providers don't support developer)
     if (msg.role === ROLE.DEVELOPER) msg = { ...msg, role: ROLE.SYSTEM };
 
-    // Keep tool messages as-is (OpenAI format)
-    if (msg.role === ROLE.TOOL) return msg;
+    // Keep tool messages as-is (OpenAI format), stripping translator-internal flags
+    if (msg.role === ROLE.TOOL) {
+      if ("is_error" in msg) {
+        const { is_error: _, ...rest } = msg;
+        return rest;
+      }
+      return msg;
+    }
 
     // Keep assistant messages with tool_calls as-is
     if (msg.role === ROLE.ASSISTANT && msg.tool_calls) return msg;
@@ -119,9 +125,11 @@ export function filterToOpenAIFormat(body, opts = {}) {
   // Normalize tool_choice to OpenAI format
   if (body.tool_choice && typeof body.tool_choice === "object") {
     const choice = body.tool_choice;
-    // Claude format: {type: "auto|any|tool", name?: "..."}
+    // Claude format: {type: "auto|any|none|tool", name?: "..."}
     if (choice.type === "auto") {
       body.tool_choice = "auto";
+    } else if (choice.type === "none") {
+      body.tool_choice = "none";
     } else if (choice.type === "any") {
       body.tool_choice = "required";
     } else if (choice.type === "tool" && choice.name) {

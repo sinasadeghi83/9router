@@ -21,7 +21,7 @@ const MAX_TOOL_NAME_LEN = 128;
  * Convert OpenAI Responses API request to OpenAI Chat Completions format
  */
 export function openaiResponsesToOpenAIRequest(model, body, stream, credentials) {
-  if (!body.input) return body;
+  if (body.input === undefined || body.input === null) return body;
 
   const result = { ...body };
   result.messages = [];
@@ -81,17 +81,28 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
         pendingToolResults = [];
       }
 
-      // Convert content: input_text → text, output_text → text, input_image → image_url
+      // Convert content: input_text → text, output_text → text, input_image → image_url, input_file → file, refusal → text
       const content = Array.isArray(item.content)
         ? item.content.map(c => {
+          if (!c || typeof c !== "object") return c;
           if (c.type === RESPONSES_ITEM.INPUT_TEXT) return { type: OPENAI_BLOCK.TEXT, text: c.text };
           if (c.type === RESPONSES_ITEM.OUTPUT_TEXT) return { type: OPENAI_BLOCK.TEXT, text: c.text };
+          if (c.type === RESPONSES_ITEM.REFUSAL) {
+            return typeof c.refusal === "string" && c.refusal ? { type: OPENAI_BLOCK.TEXT, text: c.refusal } : null;
+          }
           if (c.type === RESPONSES_ITEM.INPUT_IMAGE) {
-            const url = c.image_url || c.file_id || "";
-            return { type: OPENAI_BLOCK.IMAGE_URL, image_url: { url, detail: c.detail || "auto" } };
+            if (typeof c.image_url !== "string" || !c.image_url.trim()) return null;
+            return { type: OPENAI_BLOCK.IMAGE_URL, image_url: { url: c.image_url, detail: c.detail || "auto" } };
+          }
+          if (c.type === RESPONSES_ITEM.INPUT_FILE) {
+            const fileObj = {};
+            if (c.file_data) fileObj.file_data = c.file_data;
+            if (c.file_url) fileObj.file_url = c.file_url;
+            if (c.filename) fileObj.filename = c.filename;
+            return Object.keys(fileObj).length > 0 ? { type: OPENAI_BLOCK.FILE, file: fileObj } : null;
           }
           return c;
-        })
+        }).filter(Boolean)
         : item.content;
       const msg = { role: item.role, content };
       // Attach buffered reasoning to assistant turn (required by xiaomi-mimo + store=false continuity)
@@ -103,6 +114,9 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
       result.messages.push(msg);
     }
     else if (itemType === RESPONSES_ITEM.FUNCTION_CALL || itemType === RESPONSES_ITEM.CUSTOM_TOOL_CALL) {
+      // Skip incomplete or nameless tool calls BEFORE creating currentAssistantMsg (#444)
+      if (item.status === "incomplete") continue;
+      if (!item.name || typeof item.name !== "string" || item.name.trim() === "") continue;
       // Start or append to assistant message with tool_calls
       if (!currentAssistantMsg) {
         currentAssistantMsg = {
@@ -112,8 +126,6 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
         };
         attachPendingReasoning(currentAssistantMsg);
       }
-      // Skip items with empty/missing name — Codex/OpenAI reject nameless tool calls (#444)
-      if (!item.name || typeof item.name !== "string" || item.name.trim() === "") continue;
       if (itemType === RESPONSES_ITEM.CUSTOM_TOOL_CALL) customToolNames.add(item.name);
       const toolInput = itemType === RESPONSES_ITEM.CUSTOM_TOOL_CALL
         ? { input: typeof item.input === "string" ? item.input : JSON.stringify(item.input ?? "") }
@@ -140,12 +152,39 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
         }
         pendingToolResults = [];
       }
+      let outputText = "";
+      const outputImages = [];
+      if (typeof item.output === "string") {
+        outputText = item.output;
+      } else if (Array.isArray(item.output)) {
+        const texts = [];
+        for (const part of item.output) {
+          if (!part || typeof part !== "object") continue;
+          if ((part.type === RESPONSES_ITEM.INPUT_TEXT || part.type === RESPONSES_ITEM.OUTPUT_TEXT || part.type === OPENAI_BLOCK.TEXT) && typeof part.text === "string") {
+            texts.push(part.text);
+          } else if (part.type === RESPONSES_ITEM.INPUT_IMAGE && typeof part.image_url === "string" && part.image_url.trim()) {
+            outputImages.push({ type: OPENAI_BLOCK.IMAGE_URL, image_url: { url: part.image_url, detail: part.detail || "auto" } });
+          }
+        }
+        outputText = texts.join("\n") || (outputImages.length ? "" : JSON.stringify(item.output));
+      } else if (item.output !== undefined && item.output !== null) {
+        outputText = JSON.stringify(item.output);
+      }
       // Add tool result immediately
       result.messages.push({
         role: ROLE.TOOL,
         tool_call_id: item.call_id,
-        content: typeof item.output === "string" ? item.output : JSON.stringify(item.output)
+        content: outputText
       });
+      if (outputImages.length > 0) {
+        result.messages.push({
+          role: ROLE.USER,
+          content: [
+            { type: OPENAI_BLOCK.TEXT, text: `[Image from tool result ${item.call_id}]` },
+            ...outputImages,
+          ]
+        });
+      }
     }
     else if (itemType === RESPONSES_ITEM.ADDITIONAL_TOOLS) {
       if (Array.isArray(item.tools)) additionalTools.push(...item.tools);
@@ -231,6 +270,22 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
       .filter(Boolean);
   }
   if (customToolNames.size > 0) result._customToolNames = [...customToolNames];
+
+  // Normalize Responses tool_choice to Chat Completions format
+  if (body.tool_choice !== undefined) {
+    const tc = body.tool_choice;
+    if (tc && typeof tc === "object" && !Array.isArray(tc)) {
+      if (tc.type === "allowed_tools" && Array.isArray(tc.tools)) {
+        const allowedNames = new Set(tc.tools.map(t => t?.name).filter(Boolean));
+        if (Array.isArray(result.tools)) {
+          result.tools = result.tools.filter(t => allowedNames.has(t?.function?.name));
+        }
+        result.tool_choice = tc.mode === "required" || tc.mode === "auto" || tc.mode === "none" ? tc.mode : "auto";
+      } else if ((tc.type === "function" || tc.type === "custom") && typeof tc.name === "string" && tc.name.trim()) {
+        result.tool_choice = { type: OPENAI_BLOCK.FUNCTION, function: { name: tc.name.trim() } };
+      }
+    }
+  }
 
   // Cleanup Responses API specific fields
   // Map Responses-only max_output_tokens to Chat max_tokens (avoid leaking unknown field upstream)

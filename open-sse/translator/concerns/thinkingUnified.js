@@ -126,6 +126,7 @@ export function captureResponsesThinking(body, thinkingDisplay) {
 function openAIThinkingDisplay(body) {
   // Responses API: reasoning.summary is the explicit request for reasoning text.
   if (body.reasoning && typeof body.reasoning === "object") {
+    if (body.reasoning.summary === "none") return "omitted";
     return wantsResponsesReasoningSummary(body) ? "summarized" : undefined;
   }
   // Chat Completions has no summary knob. A client setting reasoning_effort is
@@ -347,14 +348,14 @@ function applyFormat(fmt, body, cfg, caps, supportedLevels, display, model = "",
       // Models without a "minimal" tier (Gemini 4) reject it with 400 — clamp to the lowest supported level.
       const lowest = supportedLevels?.find((l) => l !== "none");
       if (supportedLevels?.length && lowest && !supportedLevels.includes(level)) level = lowest;
-      setGeminiThinking(body, { thinkingLevel: level, includeThoughts: level !== "minimal" });
+      setGeminiThinking(body, { thinkingLevel: level, includeThoughts: display === "omitted" ? false : level !== "minimal" });
       ensureGeminiOutputFloor(body, geminiLevelOutputFloor(level), caps);
       break;
     }
     case "gemini-budget": {
       if (none && canDisable) { setGeminiThinking(body, { thinkingBudget: 0, includeThoughts: false }); break; }
       const budget = toBudget(eff, caps.thinkingRange);
-      setGeminiThinking(body, { thinkingBudget: budget ?? -1, includeThoughts: true });
+      setGeminiThinking(body, { thinkingBudget: budget ?? -1, includeThoughts: display !== "omitted" });
       ensureGeminiOutputFloor(body, geminiBudgetOutputFloor(budget ?? -1), caps);
       break;
     }

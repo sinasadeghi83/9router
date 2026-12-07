@@ -13,6 +13,8 @@ import { PROVIDERS } from "../providers/index.js";
 import { reconcileResponsesToClaudeThinking } from "./request/responses-to-claude.js";
 import { getClaudeResponsesCapabilities } from "../providers/capabilities.js";
 import { ROLE, GEMINI_ROLE } from "./schema/roles.js";
+import { RESPONSES_ITEM } from "./schema/blocks.js";
+import { ResponsesRequestValidationError } from "./errors.js";
 
 // Registry for translators. Lazy-init guards against circular-import order:
 // translator modules call register() (side-effect) before this module's body runs.
@@ -38,7 +40,7 @@ function ensureInitialized() {}
 
 // Strip specific content types from messages (explicit opt-in via strip[] in PROVIDER_MODELS)
 function stripContentTypes(body, stripList = []) {
-  if (!stripList.length || !body.messages || !Array.isArray(body.messages)) return;
+  if (!stripList?.length || !body.messages || !Array.isArray(body.messages)) return;
   const imageTypes = new Set(["image_url", "image"]);
   const audioTypes = new Set(["audio_url", "input_audio"]);
   const shouldStrip = (type) => {
@@ -67,23 +69,54 @@ function detectClientLastRole(body) {
   return role === ROLE.ASSISTANT || role === GEMINI_ROLE.MODEL ? ROLE.ASSISTANT : undefined;
 }
 
+function validateStatelessResponsesRequest(body) {
+  if (!body || typeof body !== "object") return;
+  for (const field of ["previous_response_id", "conversation"]) {
+    if (body[field] != null) {
+      throw new ResponsesRequestValidationError(field, "unsupported on this stateless route; send explicit input history");
+    }
+  }
+  if (body.background === true) {
+    throw new ResponsesRequestValidationError("background", "requires stored state on this stateless route");
+  }
+  if (body.store === true) {
+    throw new ResponsesRequestValidationError("store", "requires stored state on this stateless route");
+  }
+  if (Array.isArray(body.input)) {
+    for (let i = 0; i < body.input.length; i++) {
+      if (body.input[i]?.type === RESPONSES_ITEM.ITEM_REFERENCE) {
+        throw new ResponsesRequestValidationError(`input[${i}].type`, "item references require stored state; send the item inline");
+      }
+    }
+  }
+}
+
+function applyMessageGuards(body, stripList, targetFormat) {
+  stripContentTypes(body, stripList);
+  normalizeThinkingConfig(body);
+  ensureToolCallIds(body);
+
+  // Kiro reconciles tool results after session replay. The generic repair
+  // inserts Chat Completions role:tool messages, which Kiro cannot consume.
+  if (targetFormat !== FORMATS.KIRO) fixMissingToolResponses(body);
+}
+
 // Translate request: source -> openai -> target
 export function translateRequest(sourceFormat, targetFormat, model, body, stream = true, credentials = null, provider = null, reqLogger = null, stripList = [], connectionId = null, clientTool = null) {
   ensureInitialized();
   let result = body;
   const directResponses = sourceFormat === FORMATS.OPENAI_RESPONSES && targetFormat === FORMATS.CLAUDE;
+  const isResponsesPivot = sourceFormat === FORMATS.OPENAI_RESPONSES && !directResponses;
   const responsesCapabilities = directResponses ? getClaudeResponsesCapabilities(provider, model, credentials) : null;
   // Role the client actually ended on, before any translator drops an emptied turn.
   const clientLastRole = detectClientLastRole(directResponses ? { input: body.input } : body);
 
-  if (!directResponses) {
-    stripContentTypes(result, stripList);
-    normalizeThinkingConfig(result);
-    ensureToolCallIds(result);
+  if (isResponsesPivot && targetFormat === FORMATS.ANTIGRAVITY) {
+    validateStatelessResponsesRequest(result);
+  }
 
-    // Kiro reconciles tool results after session replay. The generic repair
-    // inserts Chat Completions role:tool messages, which Kiro cannot consume.
-    if (targetFormat !== FORMATS.KIRO) fixMissingToolResponses(result);
+  if (!directResponses && !isResponsesPivot) {
+    applyMessageGuards(result, stripList, targetFormat);
   }
 
   // Capture thinking intent from the original (pre-translation) body, before any
@@ -113,11 +146,19 @@ export function translateRequest(sourceFormat, targetFormat, model, body, stream
     if (directFn) {
       result = directFn(model, result, stream, credentials, translationOptions);
     } else {
+      let carriedCustomToolNames = null;
+      let carriedToolNameMap = null;
+
       // Step 1: source -> openai (if source is not openai)
       if (sourceFormat !== FORMATS.OPENAI) {
         const toOpenAI = requestRegistry.get(`${sourceFormat}:${FORMATS.OPENAI}`);
         if (toOpenAI) {
           result = toOpenAI(model, result, stream, credentials, translationOptions);
+          carriedCustomToolNames = result?._customToolNames || null;
+          carriedToolNameMap = result?._toolNameMap || null;
+          if (isResponsesPivot && result && typeof result === "object") {
+            applyMessageGuards(result, stripList, targetFormat);
+          }
           // Log OpenAI intermediate format
           reqLogger?.logOpenAIRequest?.(result);
         }
@@ -127,8 +168,19 @@ export function translateRequest(sourceFormat, targetFormat, model, body, stream
       if (targetFormat !== FORMATS.OPENAI) {
         const fromOpenAI = requestRegistry.get(`${FORMATS.OPENAI}:${targetFormat}`);
         if (fromOpenAI) {
-          result = fromOpenAI(model, result, stream, credentials);
+          result = fromOpenAI(model, result, stream, credentials, translationOptions);
         }
+      }
+
+      if (carriedCustomToolNames && result && typeof result === "object" && !result._customToolNames) {
+        result._customToolNames = carriedCustomToolNames instanceof Set
+          ? carriedCustomToolNames
+          : new Set(carriedCustomToolNames);
+      }
+      if (carriedToolNameMap?.size && result && typeof result === "object") {
+        result._toolNameMap = result._toolNameMap?.size
+          ? new Map([...carriedToolNameMap, ...result._toolNameMap])
+          : carriedToolNameMap;
       }
     }
   }
@@ -210,6 +262,30 @@ export function translateResponse(targetFormat, sourceFormat, chunk, state) {
     return restoreToolNames(directResults, state?.toolNameMap);
   }
 
+  // EOF flush: allow null chunk to reach Step 2 even when Step 1 returns null
+  if (chunk === null) {
+    let step1 = [];
+    if (targetFormat !== FORMATS.OPENAI) {
+      const toOpenAI = responseRegistry.get(`${targetFormat}:${FORMATS.OPENAI}`);
+      const converted = toOpenAI?.(null, state);
+      if (converted) step1 = Array.isArray(converted) ? converted : [converted];
+    }
+    if (sourceFormat !== FORMATS.OPENAI) {
+      const fromOpenAI = responseRegistry.get(`${FORMATS.OPENAI}:${sourceFormat}`);
+      if (fromOpenAI) {
+        const finalResults = [];
+        for (const r of step1) {
+          const converted = fromOpenAI(r, state);
+          if (converted) finalResults.push(...(Array.isArray(converted) ? converted : [converted]));
+        }
+        const flushed = fromOpenAI(null, state);
+        if (flushed) finalResults.push(...(Array.isArray(flushed) ? flushed : [flushed]));
+        return restoreToolNames(finalResults, state?.toolNameMap);
+      }
+    }
+    return restoreToolNames(step1, state?.toolNameMap);
+  }
+
   // Step 1: target -> openai (if target is not openai)
   if (targetFormat !== FORMATS.OPENAI) {
     const toOpenAI = responseRegistry.get(`${targetFormat}:${FORMATS.OPENAI}`);
@@ -282,16 +358,24 @@ export function initState(sourceFormat) {
       responseId: `resp_${Date.now()}`,
       created: Math.floor(Date.now() / 1000),
       started: false,
+      nextOutputIndex: 0,
+      msgOutputIndex: {},
+      msgIds: {},
+      msgSeq: 0,
       msgTextBuf: {},
       msgItemAdded: {},
       msgContentAdded: {},
       msgItemDone: {},
       reasoningId: "",
       reasoningIndex: -1,
+      reasoningOutputIndex: -1,
+      reasoningSeq: 0,
       reasoningBuf: "",
       reasoningPartAdded: false,
       reasoningDone: false,
       inThinking: false,
+      suppressReasoningSummary: false,
+      funcOutputIndex: {},
       funcArgsBuf: {},
       funcNames: {},
       funcCallIds: {},

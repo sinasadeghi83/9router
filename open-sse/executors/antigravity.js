@@ -575,24 +575,32 @@ export class AntigravityExecutor extends BaseExecutor {
     let tools = body.request?.tools;
 
     if (tools && tools.length > 0) {
-      // Merge all groups into a single functionDeclarations group (Gemini expects 1 group)
+      // Merge all functionDeclarations groups into one group while preserving non-function tool groups (e.g. googleSearch)
       const seenToolNames = new Set();
       const allDeclarations = [];
+      const nonFunctionGroups = [];
       for (const group of tools) {
-        for (const fn of group.functionDeclarations || []) {
-          const name = sanitizeFunctionName(fn.name);
-          if (seenToolNames.has(name)) continue;
-          seenToolNames.add(name);
-          allDeclarations.push({
-            ...fn,
-            name,
-            parameters: fn.parameters
-              ? cleanJSONSchemaForAntigravity(structuredClone(fn.parameters))
-              : { type: "object", properties: { reason: { type: "string", description: "Brief explanation" } }, required: ["reason"] }
-          });
+        if (Array.isArray(group.functionDeclarations)) {
+          for (const fn of group.functionDeclarations) {
+            const name = sanitizeFunctionName(fn.name);
+            if (seenToolNames.has(name)) continue;
+            seenToolNames.add(name);
+            allDeclarations.push({
+              ...fn,
+              name,
+              parameters: fn.parameters
+                ? cleanJSONSchemaForAntigravity(structuredClone(fn.parameters))
+                : { type: "object", properties: { reason: { type: "string", description: "Brief explanation" } }, required: ["reason"] }
+            });
+          }
+        } else if (group && typeof group === "object" && Object.keys(group).length > 0) {
+          nonFunctionGroups.push(group);
         }
       }
-      tools = allDeclarations.length > 0 ? [{ functionDeclarations: allDeclarations }] : [];
+      tools = [
+        ...(allDeclarations.length > 0 ? [{ functionDeclarations: allDeclarations }] : []),
+        ...nonFunctionGroups,
+      ];
     }
 
     // Strip tools/toolConfig (handled separately) and blacklisted fields that Google rejects
@@ -629,6 +637,9 @@ export class AntigravityExecutor extends BaseExecutor {
 
     const generationConfig = { ...(requestWithoutTools.generationConfig || {}) };
     stripGemini4SamplingParams(generationConfig, body.model || model);
+    if (/claude/i.test(body.model || model) && generationConfig.thinkingConfig) {
+      delete generationConfig.temperature;
+    }
     // Long-decode models (Hydrogen accepts up to 1M live) keep the client's budget; others stay capped.
     const outputCap = supportsGeminiLongDecode(this.provider, body.model || model)
       ? GEMINI_LONG_DECODE_MAX_OUTPUT
@@ -637,6 +648,7 @@ export class AntigravityExecutor extends BaseExecutor {
       generationConfig.maxOutputTokens = outputCap;
     }
 
+    const effectiveToolConfig = _originalToolConfig || (tools?.length > 0 ? { functionCallingConfig: { mode: "VALIDATED" } } : undefined);
     const transformedRequest = {
       ...requestWithoutTools,
       generationConfig,
@@ -644,7 +656,7 @@ export class AntigravityExecutor extends BaseExecutor {
       ...(tools && { tools }),
       sessionId,
       safetySettings: undefined,
-      ...(tools?.length > 0 && { toolConfig: { functionCallingConfig: { mode: "VALIDATED" } } })
+      ...(effectiveToolConfig && { toolConfig: effectiveToolConfig })
     };
 
     // Strip blacklisted thinking fields from top-level body (set by thinkingUnified.js at root, not body.request)

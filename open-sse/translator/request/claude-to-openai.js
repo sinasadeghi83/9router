@@ -14,14 +14,35 @@ export function claudeToOpenAIRequest(model, body, stream, credentials, opts = {
     stream: stream
   };
 
-  // Max tokens
-  if (body.max_tokens) {
-    result.max_tokens = adjustMaxTokens(body);
+  // Max tokens: preserve explicit value without clamping/inflating on the pivot
+  if (body.max_tokens !== undefined) {
+    result.max_tokens = body.max_tokens;
   }
 
-  // Temperature
+  // Sampling & stop sequences
   if (body.temperature !== undefined) {
     result.temperature = body.temperature;
+  }
+  if (body.top_p !== undefined) {
+    result.top_p = body.top_p;
+  }
+  if (body.top_k !== undefined) {
+    result.top_k = body.top_k;
+  }
+  if (Array.isArray(body.stop_sequences) && body.stop_sequences.length > 0) {
+    result.stop = body.stop_sequences;
+  }
+
+  // Structured output: Claude output_config.format -> OpenAI response_format
+  if (body.output_config?.format?.type === "json_schema" && body.output_config.format.schema) {
+    result.response_format = {
+      type: "json_schema",
+      json_schema: {
+        name: "response",
+        schema: body.output_config.format.schema,
+        strict: true,
+      },
+    };
   }
 
   // System message
@@ -76,22 +97,28 @@ export function claudeToOpenAIRequest(model, body, stream, credentials, opts = {
   // (distinct from the global immediate-next check in concerns/toolCall, runs on the openai leg).
   fixMissingToolResponsesOpenAI(result.messages);
 
-  // Tools
+  // Tools (skip Anthropic built-in server tools lacking input_schema, e.g. web_search_20250305)
   if (body.tools && Array.isArray(body.tools)) {
-    result.tools = body.tools.map(tool => ({
-      type: OPENAI_BLOCK.FUNCTION,
-      function: {
-        name: tool.name,
-        description: String(tool.description || ""),
-        parameters: tool.input_schema || { type: "object", properties: {} },
-        ...chatStrictFrom(tool)
-      }
-    }));
+    const fnTools = body.tools
+      .filter(tool => tool && (tool.input_schema || !tool.type || tool.type === "custom" || tool.type === "function"))
+      .map(tool => ({
+        type: OPENAI_BLOCK.FUNCTION,
+        function: {
+          name: tool.name,
+          description: String(tool.description || ""),
+          parameters: tool.input_schema || { type: "object", properties: {} },
+          ...chatStrictFrom(tool)
+        }
+      }));
+    if (fnTools.length > 0) result.tools = fnTools;
   }
 
   // Tool choice
   if (body.tool_choice) {
     result.tool_choice = convertToolChoice(body.tool_choice);
+    if (body.tool_choice?.disable_parallel_tool_use === true) {
+      result.parallel_tool_calls = false;
+    }
   }
 
   if (body.reasoning_effort !== undefined) {
@@ -207,6 +234,29 @@ function convertClaudeMessage(msg, opts = {}) {
                 url: encodeDataUri(block.source.media_type, block.source.data)
               }
             });
+          } else if (block.source?.type === "url" && block.source.url) {
+            parts.push({
+              type: OPENAI_BLOCK.IMAGE_URL,
+              image_url: { url: block.source.url }
+            });
+          }
+          break;
+
+        case CLAUDE_BLOCK.DOCUMENT:
+          if (block.source?.type === "base64" && block.source.data) {
+            parts.push({
+              type: OPENAI_BLOCK.FILE,
+              file: {
+                file_data: encodeDataUri(block.source.media_type || "application/pdf", block.source.data)
+              }
+            });
+          } else if (block.source?.type === "text" && typeof block.source.data === "string") {
+            parts.push({ type: OPENAI_BLOCK.TEXT, text: block.source.data });
+          } else if (block.source?.type === "url" && block.source.url) {
+            parts.push({
+              type: OPENAI_BLOCK.FILE,
+              file: { file_url: block.source.url }
+            });
           }
           break;
 
@@ -224,20 +274,42 @@ function convertClaudeMessage(msg, opts = {}) {
         case CLAUDE_BLOCK.TOOL_RESULT: {
           let resultContent = "";
           const resultImages = [];
+          const resultFiles = [];
           if (typeof block.content === "string") {
             resultContent = block.content;
           } else if (Array.isArray(block.content)) {
+            const texts = [];
             for (const c of block.content) {
-              if (c?.type === CLAUDE_BLOCK.IMAGE && c.source?.type === "base64") {
+              if (c?.type === CLAUDE_BLOCK.TEXT && typeof c.text === "string") {
+                texts.push(c.text);
+              } else if (c?.type === CLAUDE_BLOCK.IMAGE && c.source?.type === "base64") {
                 resultImages.push({
                   type: OPENAI_BLOCK.IMAGE_URL,
                   image_url: { url: encodeDataUri(c.source.media_type, c.source.data) }
                 });
+              } else if (c?.type === CLAUDE_BLOCK.IMAGE && c.source?.type === "url" && c.source.url) {
+                resultImages.push({
+                  type: OPENAI_BLOCK.IMAGE_URL,
+                  image_url: { url: c.source.url }
+                });
+              } else if (c?.type === CLAUDE_BLOCK.DOCUMENT) {
+                if (c.source?.type === "text" && typeof c.source.data === "string") {
+                  texts.push(c.source.data);
+                } else if (c.source?.type === "base64" && c.source.data) {
+                  resultFiles.push({
+                    type: OPENAI_BLOCK.FILE,
+                    file: { file_data: encodeDataUri(c.source.media_type || "application/pdf", c.source.data) }
+                  });
+                } else if (c.source?.type === "url" && c.source.url) {
+                  resultFiles.push({
+                    type: OPENAI_BLOCK.FILE,
+                    file: { file_url: c.source.url }
+                  });
+                }
               }
             }
-            const textOnly = block.content.filter(c => c?.type === CLAUDE_BLOCK.TEXT);
-            resultContent = textOnly.map(c => c.text).join("\n")
-              || (resultImages.length ? "" : JSON.stringify(block.content));
+            resultContent = texts.join("\n")
+              || (resultImages.length || resultFiles.length ? "" : JSON.stringify(block.content));
           } else if (block.content) {
             resultContent = JSON.stringify(block.content);
           }
@@ -245,14 +317,15 @@ function convertClaudeMessage(msg, opts = {}) {
           toolResults.push({
             role: ROLE.TOOL,
             tool_call_id: block.tool_use_id,
-            content: resultContent
+            content: resultContent,
+            ...(block.is_error === true ? { is_error: true } : {}),
           });
-          // The OpenAI tool role is text-only, so a screenshot or any other image a
+          // The OpenAI tool role is text-only, so a screenshot or any other image/file a
           // tool returned would otherwise vanish. Hand it to the model in the user
           // turn that follows the tool messages, tagged with the call it came from.
-          if (resultImages.length) {
+          if (resultImages.length || resultFiles.length) {
             parts.push({ type: OPENAI_BLOCK.TEXT, text: `[Image from tool result ${block.tool_use_id}]` });
-            parts.push(...resultImages);
+            parts.push(...resultImages, ...resultFiles);
           }
           break;
         }
@@ -301,6 +374,7 @@ function convertToolChoice(choice) {
   
   switch (choice.type) {
     case "auto": return "auto";
+    case "none": return "none";
     case "any": return "required";
     case "tool": return { type: OPENAI_BLOCK.FUNCTION, function: { name: choice.name } };
     default: return "auto";

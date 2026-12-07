@@ -31,6 +31,26 @@ function collectImageRefs(body, sourceFormat) {
       }
     }
   };
+  const pushResponses = (input) => {
+    if (!Array.isArray(input)) return;
+    for (const item of input) {
+      if (!item || typeof item !== "object") continue;
+      if (Array.isArray(item.content)) {
+        for (const part of item.content) {
+          if (part?.type === "input_image" && isRemoteUrl(part.image_url)) {
+            refs.push({ get: () => part.image_url, set: (v) => { part.image_url = v; } });
+          }
+        }
+      }
+      if ((item.type === "function_call_output" || item.type === "custom_tool_call_output") && Array.isArray(item.output)) {
+        for (const part of item.output) {
+          if (part?.type === "input_image" && isRemoteUrl(part.image_url)) {
+            refs.push({ get: () => part.image_url, set: (v) => { part.image_url = v; } });
+          }
+        }
+      }
+    }
+  };
   const pushGemini = (contents) => {
     for (const c of contents || []) {
       for (const p of c.parts || []) {
@@ -48,12 +68,23 @@ function collectImageRefs(body, sourceFormat) {
     case FORMATS.COMMANDCODE:
       pushOpenAI(body.messages);
       break;
+    case FORMATS.OPENAI_RESPONSES:
+    case FORMATS.OPENAI_RESPONSE:
+    case FORMATS.CODEX:
+      pushResponses(body.input);
+      break;
     case FORMATS.CLAUDE:
       for (const msg of body.messages || []) {
         if (!Array.isArray(msg.content)) continue;
         for (const block of msg.content) {
           if (block?.type === "image" && block.source?.type === "url" && isRemoteUrl(block.source.url)) {
             refs.push({ get: () => block.source.url, claudeBlock: block });
+          } else if (block?.type === "tool_result" && Array.isArray(block.content)) {
+            for (const c of block.content) {
+              if (c?.type === "image" && c.source?.type === "url" && isRemoteUrl(c.source.url)) {
+                refs.push({ get: () => c.source.url, claudeBlock: c });
+              }
+            }
           }
         }
       }

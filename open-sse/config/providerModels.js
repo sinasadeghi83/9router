@@ -4,6 +4,7 @@ import { PROVIDER_MODELS } from "../providers/index.js";
 import { modelQuotaFamily, modelStrip, modelTargetFormat, modelSupportedFormats, modelParams, normalizeModelId } from "../providers/models/schema.js";
 import { CODEX_REVIEW_SUFFIX, isMuseSparkModel, opencodeFamilyFormats } from "../providers/models/helpers.js";
 import { FORMATS } from "../translator/formats.js";
+import { budgetToLevel } from "../translator/concerns/thinking.js";
 export { PROVIDER_MODELS };
 
 // OpenCode providers sharing the endpoint-family fallback for unknown model ids
@@ -103,7 +104,7 @@ export function getModelParams(aliasOrId, modelId) {
 // a tier-preset entry whose upstreamModelId carries the same "(level)" — e.g. ag
 // gemini-4-hydrogen-xhigh — so standalone ids such as ws/gpt-5.4-xhigh never get
 // picked up by a reasoning_effort sent for gpt-5.4.
-const TIER_FALLBACKS = { xhigh: ["xhigh", "high"], max: ["max", "xhigh", "high"], minimal: ["low"] };
+const TIER_FALLBACKS = { xhigh: ["xhigh", "high"], max: ["max", "xhigh", "high"], minimal: ["low"], none: ["low"], off: ["low"] };
 
 function findTierEntry(models, baseId, level, aliasOrId) {
   const tiers = TIER_FALLBACKS[level] || [level];
@@ -132,9 +133,13 @@ export function getModelUpstreamId(aliasOrId, modelId, clientBody = null) {
     if (typeof rawEffort === "string" && rawEffort) {
       level = rawEffort.toLowerCase().trim();
     } else if (clientBody.thinking && typeof clientBody.thinking === "object") {
-      const b = Number(clientBody.thinking.budget_tokens);
-      if (Number.isFinite(b) && b > 0) {
-        level = b > 16384 ? "high" : b <= 4096 ? "low" : "medium";
+      if (clientBody.thinking.type === "disabled") {
+        level = "none";
+      } else {
+        const b = Number(clientBody.thinking.budget_tokens);
+        if (Number.isFinite(b) && b > 0) {
+          level = budgetToLevel(b) || "medium";
+        }
       }
     }
   }

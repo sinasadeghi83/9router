@@ -2,7 +2,7 @@
 
 import { safeParseJSON } from "../concerns/json.js";
 import { DEFAULT_IMAGE_MIME, OPENAI_BLOCK } from "../schema/index.js";
-import { isGemini4Model } from "../../providers/capabilities.js";
+import { getCapabilitiesForModel, isGemini4Model } from "../../providers/capabilities.js";
 
 // Unsupported JSON Schema constraints that should be removed for Antigravity
 export const UNSUPPORTED_SCHEMA_CONSTRAINTS = [
@@ -63,6 +63,28 @@ function remoteImageMimeType(url) {
   return DEFAULT_IMAGE_MIME;
 }
 
+function inferFileMimeType(filename) {
+  const name = typeof filename === "string" ? filename.toLowerCase() : "";
+  if (name.endsWith(".txt")) return "text/plain";
+  if (name.endsWith(".md")) return "text/markdown";
+  if (name.endsWith(".json")) return "application/json";
+  if (name.endsWith(".csv")) return "text/csv";
+  if (name.endsWith(".html") || name.endsWith(".htm")) return "text/html";
+  return "application/pdf";
+}
+
+function remoteAudioMimeType(url) {
+  let pathname;
+  try { pathname = new URL(url).pathname.toLowerCase(); }
+  catch { return "audio/mpeg"; }
+  if (pathname.endsWith(".wav")) return "audio/wav";
+  if (pathname.endsWith(".ogg")) return "audio/ogg";
+  if (pathname.endsWith(".flac")) return "audio/flac";
+  if (pathname.endsWith(".aac")) return "audio/aac";
+  if (pathname.endsWith(".m4a")) return "audio/mp4";
+  return "audio/mpeg";
+}
+
 // Convert OpenAI content to Gemini parts
 export function convertOpenAIContentToParts(content) {
   const parts = [];
@@ -71,6 +93,7 @@ export function convertOpenAIContentToParts(content) {
     parts.push({ text: content });
   } else if (Array.isArray(content)) {
     for (const item of content) {
+      if (!item || typeof item !== "object") continue;
       if (item.type === OPENAI_BLOCK.TEXT) {
         parts.push({ text: item.text });
       } else if (item.type === OPENAI_BLOCK.IMAGE_URL && item.image_url?.url?.startsWith("data:")) {
@@ -106,19 +129,59 @@ export function convertOpenAIContentToParts(content) {
             inlineData: { mime_type: mimeType, data: data }
           });
         }
-      } else if (item.type === OPENAI_BLOCK.FILE && item.file?.file_data?.startsWith("data:")) {
-        const url = item.file.file_data;
-        const commaIndex = url.indexOf(",");
-        if (commaIndex !== -1) {
-          const mimeType = url.substring(5, commaIndex).split(";")[0];
-          const data = url.substring(commaIndex + 1);
-          parts.push({ inlineData: { mime_type: mimeType, data: data } });
+      } else if (item.type === OPENAI_BLOCK.AUDIO_URL && item.audio_url?.url && (item.audio_url.url.startsWith("http://") || item.audio_url.url.startsWith("https://"))) {
+        parts.push({
+          fileData: { fileUri: item.audio_url.url, mimeType: remoteAudioMimeType(item.audio_url.url) }
+        });
+      } else if (item.type === OPENAI_BLOCK.FILE && item.file) {
+        if (item.file.file_data?.startsWith("data:")) {
+          const url = item.file.file_data;
+          const commaIndex = url.indexOf(",");
+          if (commaIndex !== -1) {
+            const mimeType = url.substring(5, commaIndex).split(";")[0];
+            const data = url.substring(commaIndex + 1);
+            parts.push({ inlineData: { mime_type: mimeType, data: data } });
+          }
+        } else if (typeof item.file.file_data === "string" && item.file.file_data.trim()) {
+          parts.push({ inlineData: { mime_type: inferFileMimeType(item.file.filename), data: item.file.file_data } });
+        } else if (typeof item.file.file_url === "string" && (item.file.file_url.startsWith("http://") || item.file.file_url.startsWith("https://"))) {
+          parts.push({ fileData: { fileUri: item.file.file_url, mimeType: inferFileMimeType(item.file.filename) } });
         }
       }
     }
   }
 
   return parts;
+}
+
+// Build Gemini/Cloud Code toolConfig from OpenAI/Claude tool_choice
+export function buildGeminiToolConfig(toolChoice, model, provider = null, sanitizeNameFn = (n) => n) {
+  if (!toolChoice) {
+    return { functionCallingConfig: { mode: "VALIDATED" } };
+  }
+  const caps = getCapabilitiesForModel(provider, model);
+  const allowForced = caps?.forcedToolChoice !== false;
+  const choiceType = typeof toolChoice === "string" ? toolChoice : toolChoice?.type;
+
+  if (choiceType === "none") {
+    return { functionCallingConfig: { mode: "NONE" } };
+  }
+  if (choiceType === "required" || choiceType === "any") {
+    return { functionCallingConfig: { mode: allowForced ? "ANY" : "VALIDATED" } };
+  }
+  if (toolChoice && typeof toolChoice === "object") {
+    const forcedName = toolChoice.function?.name || (choiceType === "tool" || choiceType === "function" || choiceType === "custom" ? toolChoice.name : null);
+    if (typeof forcedName === "string" && forcedName.trim()) {
+      if (!allowForced) return { functionCallingConfig: { mode: "VALIDATED" } };
+      return {
+        functionCallingConfig: {
+          mode: "ANY",
+          allowedFunctionNames: [sanitizeNameFn(forcedName.trim())],
+        },
+      };
+    }
+  }
+  return { functionCallingConfig: { mode: "VALIDATED" } };
 }
 
 // Extract text content from OpenAI content

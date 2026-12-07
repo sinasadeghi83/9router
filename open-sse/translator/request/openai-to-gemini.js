@@ -1,7 +1,7 @@
 import { register } from "../index.js";
 import { FORMATS } from "../formats.js";
 import { DEFAULT_THINKING_AG_SIGNATURE, DEFAULT_THINKING_GEMINI_CLI_SIGNATURE } from "../../config/defaultThinkingSignature.js";
-import { openaiToClaudeRequestForAntigravity } from "./openai-to-claude.js";
+import { openaiResponsesToOpenAIRequest } from "./openai-responses.js";
 import { getGeminiThoughtSignatureSync } from "../../services/thoughtSignatureStore.js";
 import {
   DEFAULT_SAFETY_SETTINGS,
@@ -12,10 +12,11 @@ import {
   generateSessionId,
   generateProjectId,
   cleanJSONSchemaForAntigravity,
-  normalizeGeminiContents
+  normalizeGeminiContents,
+  buildGeminiToolConfig,
 } from "../formats/gemini.js";
 import { deriveSessionId, toNumericSessionId } from "../../utils/sessionManager.js";
-import { ROLE, GEMINI_ROLE, OPENAI_BLOCK, CLAUDE_BLOCK } from "../schema/index.js";
+import { ROLE, GEMINI_ROLE, OPENAI_BLOCK } from "../schema/index.js";
 import { isGemini4Model } from "../../providers/capabilities.js";
 
 // Sanitize function names for Gemini API.
@@ -70,7 +71,14 @@ function createToolCallIdUniquifier() {
 }
 
 // Core: Convert OpenAI request to Gemini format (base for all variants)
-function openaiToGeminiBase(model, body, stream, signature = DEFAULT_THINKING_AG_SIGNATURE, sessionId = null) {
+function openaiToGeminiBase(model, body, stream, signature = DEFAULT_THINKING_AG_SIGNATURE, sessionId = null, opts = {}) {
+  // Handle Responses-shaped body arriving on /v1/chat/completions (e.g. Cursor CLI)
+  if (Array.isArray(body?.input) && !body?.messages) {
+    body = openaiResponsesToOpenAIRequest(model, body, stream, null);
+  }
+
+  const isClaude = !!opts.isClaude || isClaudeModel(model);
+  const provider = opts.provider || (opts.isAntigravity ? "antigravity" : "gemini");
   const result = {
     model: model,
     contents: [],
@@ -89,22 +97,49 @@ function openaiToGeminiBase(model, body, stream, signature = DEFAULT_THINKING_AG
   if (allowSampling && body.top_k !== undefined) {
     result.generationConfig.topK = body.top_k;
   }
-  if (body.max_tokens !== undefined) {
-    result.generationConfig.maxOutputTokens = body.max_tokens;
+  const maxTokens = body.max_completion_tokens ?? body.max_tokens;
+  if (maxTokens !== undefined) {
+    result.generationConfig.maxOutputTokens = maxTokens;
+  }
+  if (body.stop !== undefined) {
+    const stops = typeof body.stop === "string"
+      ? (body.stop ? [body.stop] : [])
+      : (Array.isArray(body.stop) ? body.stop.filter(s => typeof s === "string" && s.length > 0) : []);
+    if (stops.length > 0) {
+      result.generationConfig.stopSequences = stops;
+    }
+  }
+  if (allowSampling && !isClaude) {
+    if (body.seed !== undefined) result.generationConfig.seed = body.seed;
+    if (body.presence_penalty !== undefined) result.generationConfig.presencePenalty = body.presence_penalty;
+    if (body.frequency_penalty !== undefined) result.generationConfig.frequencyPenalty = body.frequency_penalty;
+    if (body.n !== undefined && Number.isInteger(body.n) && body.n > 0) {
+      result.generationConfig.candidateCount = body.n;
+    }
   }
 
-  // Structured output: OpenAI response_format -> Gemini responseMimeType/responseSchema.
-  // Without this the Gemini family answers in free text and JSON-mode clients
-  // (e.g. the Vercel AI SDK's generateObject) cannot parse the reply.
+  // Structured output: OpenAI response_format -> Gemini responseMimeType/responseSchema
+  // (or system-instruction JSON guidance for Claude-on-AG, which rejects responseSchema).
   const responseFormat = body.response_format;
+  const extraSystemTexts = [];
   if (responseFormat?.type === "json_schema" && responseFormat.json_schema?.schema) {
-    result.generationConfig.responseMimeType = "application/json";
-    result.generationConfig.responseSchema = cleanJSONSchemaForAntigravity(
-      structuredClone(responseFormat.json_schema.schema),
-      { toolPlaceholders: false },
-    );
+    if (isClaude) {
+      extraSystemTexts.push(
+        `You must respond with valid JSON that strictly follows this JSON schema:\n\`\`\`json\n${JSON.stringify(responseFormat.json_schema.schema, null, 2)}\n\`\`\`\nRespond ONLY with the JSON object, no other text.`
+      );
+    } else {
+      result.generationConfig.responseMimeType = "application/json";
+      result.generationConfig.responseSchema = cleanJSONSchemaForAntigravity(
+        structuredClone(responseFormat.json_schema.schema),
+        { toolPlaceholders: false },
+      );
+    }
   } else if (responseFormat?.type === "json_object") {
-    result.generationConfig.responseMimeType = "application/json";
+    if (isClaude) {
+      extraSystemTexts.push("You must respond with valid JSON. Respond ONLY with a JSON object, no other text.");
+    } else {
+      result.generationConfig.responseMimeType = "application/json";
+    }
   }
 
   // Build tool_call_id -> name map
@@ -121,49 +156,46 @@ function openaiToGeminiBase(model, body, stream, signature = DEFAULT_THINKING_AG
     }
   }
 
-  // Build tool responses cache, queued per id rather than a single value:
-  // an OpenAI tool_call_id is only unique within its own assistant turn, so a
-  // long agent session can reuse one id for two different tool results. A plain
-  // id->content map keeps only the LAST one, and the earlier turn would then be
-  // answered with the later turn's output. Each functionCall consumes the oldest
-  // unconsumed result for its id instead. #4273
-  // NOTE: names are likewise never resolved via a global tool_call_id→name map.
-  // The same ID string can be reused by different tool calls in different turns,
-  // so names are resolved per-turn / per-pair from the assistant message itself;
-  // otherwise a global map would overwrite the earlier entry and corrupt the
-  // functionResponse.name for that turn (Gemini 400 INVALID_ARGUMENT).
+  // Build tool responses cache, queued per id rather than a single value (#4273)
   const toolResponses = {};
   if (body.messages && Array.isArray(body.messages)) {
     for (const msg of body.messages) {
       if (msg.role === ROLE.TOOL && msg.tool_call_id) {
-        (toolResponses[msg.tool_call_id] ||= []).push(msg.content);
+        (toolResponses[msg.tool_call_id] ||= []).push({
+          content: msg.content,
+          isError: msg.is_error === true,
+        });
       }
     }
   }
   const toolResponseCursor = {};
 
-  // Gemini validates that functionCall ids are unique across the WHOLE history,
-  // and rejects the entire request with 400 INVALID_ARGUMENT when one repeats.
-  // tool_call_id is only unique within a single assistant turn, so a long agent
-  // session can legitimately emit call_51859 at turn 14 and again at turn 22.
-  //
-  // Each functionCall takes the next free id here and passes it down to its
-  // matching functionResponse, so the pair always agrees. #4532
+  // Gemini validates that functionCall ids are unique across the WHOLE history (#4532).
   const toolCallIdUniquifier = createToolCallIdUniquifier();
 
   // Convert messages
   if (body.messages && Array.isArray(body.messages)) {
+    const hasConversationTurns = body.messages.some(
+      (m) => m.role !== ROLE.SYSTEM && m.role !== ROLE.DEVELOPER
+    );
+    const appendSystemText = (text) => {
+      if (!text) return;
+      if (!result.systemInstruction) {
+        result.systemInstruction = { role: GEMINI_ROLE.USER, parts: [] };
+      }
+      result.systemInstruction.parts.push({ text });
+    };
+
     for (let i = 0; i < body.messages.length; i++) {
       const msg = body.messages[i];
       const role = msg.role;
       const content = msg.content;
+      const isSystemRole = role === ROLE.SYSTEM || role === ROLE.DEVELOPER;
 
-      if (role === ROLE.SYSTEM && body.messages.length > 1) {
-        result.systemInstruction = {
-          role: GEMINI_ROLE.USER,
-          parts: [{ text: typeof content === "string" ? content : extractTextContent(content) }]
-        };
-      } else if (role === ROLE.USER || (role === ROLE.SYSTEM && body.messages.length === 1)) {
+      if (isSystemRole && hasConversationTurns) {
+        const text = typeof content === "string" ? content : extractTextContent(content, "\n");
+        appendSystemText(text);
+      } else if (role === ROLE.USER || (isSystemRole && !hasConversationTurns)) {
         const parts = convertOpenAIContentToParts(content);
         if (parts.length > 0) {
           result.contents.push({ role: GEMINI_ROLE.USER, parts });
@@ -191,9 +223,6 @@ function openaiToGeminiBase(model, body, stream, signature = DEFAULT_THINKING_AG
         }
 
         if (msg.tool_calls && Array.isArray(msg.tool_calls)) {
-          // Build a turn-scoped id→name map from THIS assistant message only.
-          // Using a global map across all turns causes collisions when the same
-          // tool_call_id string is recycled in later turns (Gemini 400).
           const turnIdToName = {};
           for (const tc of msg.tool_calls) {
             if (tc.type === OPENAI_BLOCK.FUNCTION && tc.id && tc.function?.name) {
@@ -212,8 +241,6 @@ function openaiToGeminiBase(model, body, stream, signature = DEFAULT_THINKING_AG
             const callSig = cachedSig || (!firstFunctionCallSeen ? signature : undefined);
             firstFunctionCallSeen = true;
 
-            // Emitted id is uniquified; the thought-signature lookup above stays
-            // on the ORIGINAL id so a cached signature is still found. #4532
             const emitId = toolCallIdUniquifier.next(tc.id);
 
             const part = {
@@ -227,10 +254,6 @@ function openaiToGeminiBase(model, body, stream, signature = DEFAULT_THINKING_AG
               part.thoughtSignature = callSig;
             }
             parts.push(part);
-            // The NAME travels with the pair for the same reason the id does:
-            // tcID2Name is a conversation-wide id->name map, so a later call
-            // reusing the id would otherwise rename this turn's response.
-            // #4273
             toolCallIds.push({ origId: tc.id, emitId, name: tc.function?.name });
           }
 
@@ -246,22 +269,18 @@ function openaiToGeminiBase(model, body, stream, signature = DEFAULT_THINKING_AG
 
           if (hasActualResponses || isIntermediate) {
             const toolParts = [];
+            const extraMediaParts = [];
             for (const { origId, emitId, name: callName } of toolCallIds) {
-              // Content resolves on the ORIGINAL id, consuming the oldest
-              // unconsumed result; only the emitted id is uniquified. #4273 #4532
               const queue = toolResponses[origId];
               const cursor = toolResponseCursor[origId] || 0;
-              let resp;
+              let respEntry;
               if (queue && cursor < queue.length) {
-                resp = queue[cursor];
+                respEntry = queue[cursor];
                 toolResponseCursor[origId] = cursor + 1;
               } else {
-                resp = "";
+                respEntry = { content: "", isError: false };
               }
 
-              // Name comes from THIS call first, then the turn-scoped map, and only
-              // lastly the conversation-wide id->name map: a later duplicate of
-              // the same id must never rename this turn's response. #4273
               let name = callName || turnIdToName[origId] || tcID2Name[origId];
               if (!name) {
                 const idParts = String(origId).split("-");
@@ -272,22 +291,29 @@ function openaiToGeminiBase(model, body, stream, signature = DEFAULT_THINKING_AG
                 }
               }
 
-              let parsedResp = tryParseJSON(resp);
-              if (parsedResp === null) {
-                parsedResp = { result: resp };
-              } else if (typeof parsedResp !== "object") {
-                parsedResp = { result: parsedResp };
+              let respText = respEntry.content;
+              if (Array.isArray(respEntry.content)) {
+                respText = extractTextContent(respEntry.content, "\n");
+                const media = convertOpenAIContentToParts(
+                  respEntry.content.filter(p => p && p.type !== OPENAI_BLOCK.TEXT)
+                );
+                if (media.length > 0) extraMediaParts.push(...media);
               }
+
+              const parsedResp = tryParseJSON(respText);
+              const value = parsedResp !== null ? parsedResp : respText;
+              const responseObj = respEntry.isError ? { error: value } : { result: value };
 
               toolParts.push({
                 functionResponse: {
-                  // Matches the functionCall id emitted above, so a response
-                  // never points at an id the call does not carry. #4532
                   id: emitId,
                   name: sanitizeGeminiFunctionName(name),
-                  response: { result: parsedResp }
+                  response: responseObj
                 }
               });
+            }
+            if (extraMediaParts.length > 0) {
+              toolParts.push(...extraMediaParts);
             }
             if (toolParts.length > 0) {
               result.contents.push({ role: GEMINI_ROLE.USER, parts: toolParts });
@@ -298,36 +324,57 @@ function openaiToGeminiBase(model, body, stream, signature = DEFAULT_THINKING_AG
         }
       }
     }
+
+    for (const extraText of extraSystemTexts) {
+      appendSystemText(extraText);
+    }
+  } else if (extraSystemTexts.length > 0) {
+    result.systemInstruction = {
+      role: GEMINI_ROLE.USER,
+      parts: extraSystemTexts.map(text => ({ text }))
+    };
   }
 
-  // Convert tools
+  // Convert tools & track sanitized -> original name reverse map
+  const toolNameMap = new Map();
   if (body.tools && Array.isArray(body.tools) && body.tools.length > 0) {
     const functionDeclarations = [];
     for (const t of body.tools) {
-      // Check if already in Anthropic/Claude format (no type field, direct name/description/input_schema)
+      let rawName;
+      let description = "";
+      let rawParams;
       if (t.name && t.input_schema) {
-        const cleanedSchema = cleanJSONSchemaForAntigravity(structuredClone(t.input_schema || { type: "object", properties: {} }));
-        functionDeclarations.push({
-          name: sanitizeGeminiFunctionName(t.name),
-          description: t.description || "",
-          parameters: cleanedSchema
-        });
+        rawName = t.name;
+        description = t.description || "";
+        rawParams = t.input_schema;
+      } else if (t.type === OPENAI_BLOCK.FUNCTION && t.function) {
+        rawName = t.function.name;
+        description = t.function.description || "";
+        rawParams = t.function.parameters;
       }
-      // OpenAI format
-      else if (t.type === OPENAI_BLOCK.FUNCTION && t.function) {
-        const fn = t.function;
-        const cleanedSchema = cleanJSONSchemaForAntigravity(structuredClone(fn.parameters || { type: "object", properties: {} }));
-        functionDeclarations.push({
-          name: sanitizeGeminiFunctionName(fn.name),
-          description: fn.description || "",
-          parameters: cleanedSchema
-        });
+      if (!rawName) continue;
+      const sanitizedName = sanitizeGeminiFunctionName(rawName);
+      if (sanitizedName !== rawName) {
+        toolNameMap.set(sanitizedName, rawName);
       }
+      const cleanedSchema = cleanJSONSchemaForAntigravity(structuredClone(rawParams || { type: "object", properties: {} }));
+      functionDeclarations.push({
+        name: sanitizedName,
+        description,
+        parameters: cleanedSchema
+      });
     }
 
     if (functionDeclarations.length > 0) {
       result.tools = [{ functionDeclarations }];
     }
+  }
+  if (toolNameMap.size > 0) {
+    result._toolNameMap = toolNameMap;
+  }
+
+  if (result.tools?.length > 0 && (body.tool_choice !== undefined || opts.isAntigravity || opts.isGeminiCLI)) {
+    result.toolConfig = buildGeminiToolConfig(body.tool_choice, model, provider, sanitizeGeminiFunctionName);
   }
 
   result.contents = normalizeGeminiContents(result.contents, model);
@@ -393,143 +440,15 @@ function wrapInCloudCodeEnvelope(model, geminiCLI, credentials = null, isAntigra
   }
 
   if (geminiCLI.tools?.length > 0) {
-    envelope.request.toolConfig = {
+    envelope.request.toolConfig = geminiCLI.toolConfig || {
       functionCallingConfig: { mode: "VALIDATED" }
     };
   }
 
-  return envelope;
-}
-
-// Wrap Claude format in Cloud Code envelope for Antigravity
-function wrapInCloudCodeEnvelopeForClaude(model, claudeRequest, credentials = null, signature = DEFAULT_THINKING_AG_SIGNATURE) {
-  // No fabricated project for Antigravity — the executor fails fast on an empty one.
-  const projectId = credentials?.projectId || "";
-
-  const envelope = {
-    project: projectId,
-    model: model,
-    // NOTE: the ACP client omits requestType (and has no userAgent/requestId)
-    // in the Cloud Code envelope.
-    request: {
-      sessionId: toNumericSessionId(credentials?._clientSessionId) || deriveSessionId(credentials?.email || credentials?.connectionId),
-      contents: [],
-      generationConfig: {
-        temperature: claudeRequest.temperature || 1,
-        maxOutputTokens: claudeRequest.max_tokens || 4096
-      }
-    }
-  };
-
-  // Build tool_use id -> name map so functionResponse can use the correct name
-  const toolUseIdToName = {};
-  if (claudeRequest.messages && Array.isArray(claudeRequest.messages)) {
-    for (const msg of claudeRequest.messages) {
-      if (Array.isArray(msg.content)) {
-        for (const block of msg.content) {
-          if (block.type === CLAUDE_BLOCK.TOOL_USE && block.id && block.name) {
-            toolUseIdToName[block.id] = block.name;
-          }
-        }
-      }
-    }
+  if (geminiCLI._toolNameMap?.size) {
+    envelope._toolNameMap = geminiCLI._toolNameMap;
   }
 
-  // Convert Claude messages to Gemini contents
-  if (claudeRequest.messages && Array.isArray(claudeRequest.messages)) {
-    for (const msg of claudeRequest.messages) {
-      const parts = [];
-
-      if (Array.isArray(msg.content)) {
-        let firstToolUseSeen = false;
-        for (const block of msg.content) {
-          if (block.type === CLAUDE_BLOCK.TEXT) {
-            parts.push({ text: block.text });
-          } else if (block.type === CLAUDE_BLOCK.TOOL_USE) {
-            const cachedSig = block.id ? getGeminiThoughtSignatureSync(block.id, credentials?._clientSessionId, model) : null;
-            const callSig = cachedSig || (!firstToolUseSeen ? signature : undefined);
-            firstToolUseSeen = true;
-
-            const part = {
-              functionCall: {
-                id: block.id,
-                name: sanitizeGeminiFunctionName(block.name),
-                args: block.input || {}
-              }
-            };
-            if (callSig) {
-              part.thoughtSignature = callSig;
-            }
-            parts.push(part);
-          } else if (block.type === CLAUDE_BLOCK.TOOL_RESULT) {
-            let content = block.content;
-            if (Array.isArray(content)) {
-              content = content.map(c => c.type === CLAUDE_BLOCK.TEXT ? c.text : JSON.stringify(c)).join("\n");
-            }
-            // Resolve the original tool name from the id — Gemini requires it to match the functionCall name
-            const resolvedName = toolUseIdToName[block.tool_use_id]
-              ? sanitizeGeminiFunctionName(toolUseIdToName[block.tool_use_id])
-              : "tool";
-            parts.push({
-              functionResponse: {
-                id: block.tool_use_id,
-                name: resolvedName,
-                response: { result: tryParseJSON(content) || content }
-              }
-            });
-          }
-        }
-      } else if (typeof msg.content === "string") {
-        parts.push({ text: msg.content });
-      }
-
-      if (parts.length > 0) {
-        envelope.request.contents.push({
-          role: msg.role === ROLE.ASSISTANT ? GEMINI_ROLE.MODEL : GEMINI_ROLE.USER,
-          parts
-        });
-      }
-    }
-  }
-
-  // Convert Claude tools to Gemini functionDeclarations
-  if (claudeRequest.tools && Array.isArray(claudeRequest.tools)) {
-    const functionDeclarations = [];
-    for (const tool of claudeRequest.tools) {
-      if (tool.name && tool.input_schema) {
-        const cleanedSchema = cleanJSONSchemaForAntigravity(tool.input_schema);
-        functionDeclarations.push({
-          name: sanitizeGeminiFunctionName(tool.name),
-          description: tool.description || "",
-          parameters: cleanedSchema
-        });
-      }
-    }
-    if (functionDeclarations.length > 0) {
-      envelope.request.tools = [{ functionDeclarations }];
-      envelope.request.toolConfig = {
-        functionCallingConfig: { mode: "VALIDATED" }
-      };
-    }
-  }
-
-  const systemParts = [];
-  // Merge user system prompt from claudeRequest
-  if (claudeRequest.system) {
-    if (Array.isArray(claudeRequest.system)) {
-      for (const block of claudeRequest.system) {
-        if (block.text) systemParts.push({ text: block.text });
-      }
-    } else if (typeof claudeRequest.system === "string") {
-      systemParts.push({ text: claudeRequest.system });
-    }
-  }
-
-  if (systemParts.length > 0) {
-    envelope.request.systemInstruction = { role: GEMINI_ROLE.USER, parts: systemParts };
-  }
-
-  envelope.request.contents = normalizeGeminiContents(envelope.request.contents, model);
   return envelope;
 }
 
@@ -541,13 +460,14 @@ function isClaudeModel(model) {
 
 // OpenAI -> Antigravity (Sandbox Cloud Code with wrapper)
 export function openaiToAntigravityRequest(model, body, stream, credentials = null) {
-  if (isClaudeModel(model)) {
-    const claudeRequest = openaiToClaudeRequestForAntigravity(model, body, stream);
-    return wrapInCloudCodeEnvelopeForClaude(model, claudeRequest, credentials);
-  }
-
-  const geminiCLI = openaiToGeminiCLIRequest(model, body, stream);
-  return wrapInCloudCodeEnvelope(model, geminiCLI, credentials, true);
+  const isClaude = isClaudeModel(model);
+  const sig = isClaude ? DEFAULT_THINKING_AG_SIGNATURE : DEFAULT_THINKING_GEMINI_CLI_SIGNATURE;
+  const gemini = openaiToGeminiBase(model, body, stream, sig, credentials?._clientSessionId, {
+    isAntigravity: true,
+    isClaude,
+    provider: "antigravity",
+  });
+  return wrapInCloudCodeEnvelope(model, gemini, credentials, true);
 }
 
 // Register

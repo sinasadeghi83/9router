@@ -123,7 +123,7 @@ function stripGeminiParts(contents, caps) {
     if (!Array.isArray(c.parts)) return;
     const removed = new Set();
     c.parts = c.parts.filter((p) => {
-      const mime = p?.inlineData?.mimeType || p?.fileData?.mimeType;
+      const mime = p?.inlineData?.mimeType || p?.inlineData?.mime_type || p?.fileData?.mimeType;
       const cap = capForMime(mime);
       if (cap && caps[cap] === false) { removed.add(cap); return false; }
       return true;
