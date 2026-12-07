@@ -1,3 +1,12 @@
+# v0.5.132 (2026-12-07)
+
+## Fixes
+- **Antigravity proxy fallback**: route proxied Antigravity requests through isolated `undici` `ProxyAgent` (HTTP/HTTPS) or `socks-proxy-agent` (SOCKS4/5) dispatchers keyed by proxy URL SHA-256 when `wreq-js` is unavailable, failing closed on invalid/unsupported proxies instead of leaking direct or rejecting all proxied requests.
+- **Lazy runtime**: pass `--global=false` during on-demand `npm install` in `lazyRuntime.js` so global npm config cannot break runtime installs, and log `wreq-js` load failures in `antigravityClient.js`.
+
+## Tests
+- Updated `tests/unit/antigravity-proxy-isolation.test.js` to cover isolated `ProxyAgent` routing, fail-closed validation, `SocksProxyAgent` fallback, and end-to-end `strictProxy` routing via `proxyAwareFetch`.
+
 # v0.5.131 (2026-12-07)
 
 ## Features
