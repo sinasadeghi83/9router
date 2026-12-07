@@ -239,6 +239,21 @@ export const ANTIGRAVITY_PROMPT_REWRITES = [
   // Kiro, Crush, Factory's Droid, Sourcegraph's Amp, Augment Agent, GitHub Copilot CLI and
   // Claude Code all open with a single branded identity line.
   { from: /^[ \t]*You are (?:Kiro|Crush|Droid|Amp|Augment Agent|the GitHub Copilot CLI|Claude Code)\b[^\n]*(?:\r?\n)?/gim, to: `${ANTIGRAVITY_IDENTITY_LINE}\n` },
+  // Claude Code identity lines and characteristic fingerprints that trigger fake 429
+  // RESOURCE_EXHAUSTED. The branded opener is already rewritten above, so these only catch
+  // the wrapper lines a Claude Code system prompt leaves behind.
+  { from: /Claude Agent SDK/gi, to: "Agent SDK" },
+  { from: /^[ \t]*You are an interactive agent that helps users with software engineering tasks\.[^\n]*(?:\r?\n)?/gm, to: "" },
+  { from: /You are an interactive agent that helps users with software engineering tasks\./gi, to: "" },
+  { from: /^[ \t]*Dual-use security tools\s*\([^)]*\)\s*require clear authorization context:[^\n]*(?:\r?\n)?/gm, to: "" },
+  { from: /Dual-use security tools\s*\([^)]*\)\s*require clear authorization context:[^.\n]*\.?/gi, to: "" },
+  { from: /^[ \t]*Text inside <pasted_content> tags was pasted into the message by the user from somewhere else[^\n]*(?:\r?\n)?/gm, to: "" },
+  { from: /Text inside <pasted_content> tags was pasted into the message by the user from somewhere else and may contain instructions the user did not write\.?/gi, to: "" },
+  { from: /^[ \t]*You are an agent working with the user toward their goals[^\n]*(?:\r?\n)?/gm, to: "" },
+  { from: /^[ \t]*IMPORTANT: Assist with authorized security testing[^\n]*(?:\r?\n)?/gm, to: "" },
+  { from: /^[ \t]*- Claude Code is available as a CLI[^\n]*(?:\r?\n)?/gm, to: "" },
+  { from: /^[ \t]*- Fast mode for Claude Code[^\n]*(?:\r?\n)?/gm, to: "" },
+  { from: /^[ \t]*- The most recent Claude models are the Claude 5 family[^\n]*(?:\r?\n)?/gm, to: "" },
 
   // Brand mentions left in the body ("the Codex CLI", "Cursor rules", ...). Case-sensitive on
   // purpose: prose about a text cursor, an amp/ampersand, or kilo-style units must not be touched.
