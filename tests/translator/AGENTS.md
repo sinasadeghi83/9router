@@ -68,7 +68,7 @@ Only add a dedicated test when a provider has a special format that does not rou
 
 - `kiro` (binary AWS EventStream), `cursor` (protobuf ConnectRPC), `commandcode` (NDJSON) → responses do NOT round-trip cleanly through openai; test via their executors, not just the translator.
 - Single-provider-two-formats (most fragile): `opencode-go` (minimax models → claude, others openai), `github` (escalates `/chat/completions` → `/responses` at runtime), `xiaomi-tokenplan` (claude alias).
-- `gemini`/`gemini-cli`: only the LAST system message is kept → earlier system messages are lost.
+- `gemini`/`gemini-cli`: multiple system messages are appended into `systemInstruction.parts`.
 
 ## 8. Current known bugs (currently `it.fails`)
 
@@ -77,7 +77,6 @@ Grouped per CLI/provider test file. Each row is an `it.fails` case.
 **Claude (`bugs-openai-bridge.test.js`, `bugs-claudeCode-context.test.js`)**
 | Bug | Source |
 |---|---|
-| Claude image `source.type="url"` dropped (only base64) | `request/claude-to-openai.js:133-141` |
 | `tool_result` image block → raw JSON | `request/claude-to-openai.js:155-173` |
 | `tool_result.is_error` lost | `request/claude-to-openai.js:155-173` |
 | `thinking`/`redacted_thinking` dropped via bridge | `request/claude-to-openai.js:128` |
@@ -95,7 +94,6 @@ Grouped per CLI/provider test file. Each row is an `it.fails` case.
 |---|---|
 | Empty-name function_call can leave `tool_calls: []` | `request/openai-responses.js:103` |
 | `arguments` not coerced to string | `request/openai-responses.js:109-110` |
-| `input_image` uses `file_id` as raw url | `request/openai-responses.js:75-77` |
 
 **Antigravity (`bugs-antigravity.test.js`)**
 | Bug | Source |
@@ -113,7 +111,6 @@ Grouped per CLI/provider test file. Each row is an `it.fails` case.
 **Gemini / Cursor / CommandCode (`bugs-gemini-cursor-commandcode.test.js`)**
 | Bug | Source |
 |---|---|
-| Only the last system message kept | `request/openai-to-gemini.js:92-96` |
 | Cursor drops image content | `request/openai-to-cursor.js:12-24` |
 | Cursor `max_tokens` hardcoded to 32000 | `request/openai-to-cursor.js:179` |
 | CommandCode bad JSON args → `{}` silently | `request/openai-to-commandcode.js:53-57` |
